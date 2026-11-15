@@ -255,6 +255,18 @@ input.tx,select.tx{border:1px solid var(--line);border-radius:10px;padding:8px 1
 .whyl li::before{font-weight:800;font-size:13px;line-height:1.5;text-align:center}
 .whyl.good li::before{content:"✓";color:var(--good)}
 .whyl.bad li::before{content:"✗";color:var(--blunder)}
+.rep-sum{display:grid;gap:8px;font-size:15px;line-height:1.55}
+.rsec{display:grid;gap:8px;padding-top:12px;border-top:1px solid var(--line)}
+.rkeys{display:grid;gap:6px}
+.rkey{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:10px;align-items:center;text-align:left;border:0;background:var(--sunk);border-radius:10px;padding:10px 12px;color:var(--fg);min-height:52px}
+.rkey:active{opacity:.8}
+.rk{display:grid;gap:1px;min-width:0}
+.rk b{font:700 14px var(--mono)}
+.rk span{font-size:14px;line-height:1.4}
+.rfocus{display:grid;gap:3px}
+.rfocus b{font-size:15px}
+.rfocus p{font-size:14px;line-height:1.45;color:var(--fg)}
+.rfocus a{font-size:13px;font-weight:600;text-decoration:none}
 .facts{display:grid;gap:0}
 .fact{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 10px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}
 .fact:first-child{border-top:0;padding-top:0}
@@ -363,7 +375,7 @@ textarea{width:100%;min-height:120px;border:1px solid var(--line);border-radius:
   </div>
   <div class="stack"><div class="sh">App</div>
    <div class="card">
-    <div class="set"><div class="kv"><span>Version</span><b id="appVer">5</b></div><button id="checkUpd" class="btn">Check for updates</button></div>
+    <div class="set"><div class="kv"><span>Version</span><b id="appVer">6</b></div><button id="checkUpd" class="btn">Check for updates</button></div>
     <div class="set"><p class="note">Engine: Stockfish 19 running on your phone. Analysis works offline.</p></div>
    </div>
   </div>

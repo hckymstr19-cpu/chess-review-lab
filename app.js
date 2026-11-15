@@ -286,7 +286,7 @@ async function openGame(id, push = true) {
     const first = data.moves.findIndex(m => m.cls && m.cls !== "inaccuracy" && (!meta.side || m.color === meta.side));
     S.p = 0;
     renderGame();
-    if (first >= 0) setP(first + 1);
+    // games open on the report; "Review your mistakes" / Next mistake step into the moves
   } catch (e) { $("#mPanel").innerHTML = `<p class="err">${esc(e.message)}</p>`; }
 }
 function showView(v) {
@@ -417,9 +417,8 @@ function fmtClock(s) { s = Math.max(0, Math.round(s)); const m = Math.floor(s / 
 function renderPanel() {
   const g = S.cur, m = curMove(), el = $("#mPanel");
   if (!m) {
-    const me = g.meta.side; const n = g.data.moves.filter(x => x.cls && x.cls !== "inaccuracy" && (!me || x.color === me)).length;
-    el.innerHTML = `<div class="mhead"><div class="h"><h2 style="font-family:var(--body)">Starting position</h2><span>${g.data.moves.length} moves · ${n ? `${n} mistake${n > 1 ? "s" : ""} to review` : "no big mistakes"}</span></div></div>
-      <p class="note">Step through with the arrows below, swipe the board, or tap a move. <b>Next mistake</b> jumps straight to your errors.</p>`;
+    try { renderReport(el, g); }
+    catch (e) { el.innerHTML = `<p class="note">Step through with the arrows below, swipe the board, or tap a move.</p>`; }
     return;
   }
   const [vc, vt] = verdict(m);
@@ -641,7 +640,7 @@ function danger(g, f, r) {
 function afterMove(fen, uci) { const ch = new Chess(fen); const m = uciMove(ch, uci); return m ? { ch, m } : null; }
 function amount(n) {
   if (n >= 8) return "a queen's worth of material"; if (n >= 5) return "a rook's worth of material";
-  if (n >= 3) return "a piece"; if (n === 2) return "two pawns"; return "a pawn";
+  if (n >= 3) return "a piece"; if (n === 2) return "two pawns' worth of material"; return "a pawn";
 }
 function sanList(fen, ucis, n) { return ucisToSans(fen, ucis, n).join(" "); }
 // material for `color` at the end of a line. A line cut mid-exchange is read cautiously:
@@ -837,6 +836,141 @@ function explainMove(m, meta, prev) {
 }
 if (typeof module !== "undefined") module.exports = { explainMove };
 
+// ---------- game report: summary, key mistakes, where to focus, what went well ----------
+// Built on the device from the stored engine analysis and the move explainer; every statement comes from that data.
+const FOCUS = {
+  missed: { title: "Spotting tactics", tip: "Before every move, scan checks, captures and attacks for both sides. The winning move is often a capture or an attack on something undefended.", theme: "short", label: "Short tactics" },
+  hung: { title: "Keeping your pieces safe", tip: "Before you let go of a piece, ask: can it be taken, and is anything else now left undefended?", theme: "hangingPiece", label: "Hanging pieces" },
+  threat: { title: "Seeing your opponent's threats", tip: "After every opponent move, ask what it attacks and what they want to do next, before thinking about your own plan.", theme: "defensiveMove", label: "Defensive moves" },
+  king: { title: "King safety", tip: "Keep pawns in front of your king and count your opponent's possible checks before opening lines near it.", theme: "defensiveMove", label: "Defensive moves" },
+  punish: { title: "Punishing your opponent's mistakes", tip: "When your opponent slips, slow down. Look for checks, captures and attacks first; that's when the winning moves are there.", theme: "advantage", label: "Winning advantage" },
+  positional: { title: "Plans when there's no tactic", tip: "In quiet positions, find your worst-placed piece and improve it, and avoid pawn moves that create holes near your king.", theme: null, label: null },
+  time: { title: "Using your clock", tip: "Several mistakes came on moves you played very fast. Take a few seconds on every move, especially right after your opponent's.", theme: null, label: null },
+};
+function userPct(m, side) { return side === "w" ? m.wW : 100 - m.wW; }
+function sanStart(text, san) { return text.replace(/^It /, `${san} `).replace(/^It's /, `${san} is `); }
+function classifyMistake(m, g, x) {
+  const kinds = new Set();
+  if (x.good.some(r => ["win", "fork", "pin", "mate"].includes(r.k)) || x.bad.some(t => t.startsWith("It misses"))) kinds.add("missed");
+  if (x.bad.some(t => /wins (a|two|the)|forking/.test(t) && !t.startsWith("It misses"))) kinds.add("hung");
+  if (x.bad.some(t => t.startsWith("It doesn't deal with the threat"))) kinds.add("threat");
+  if (x.bad.some(t => /king exposed|checkmate/.test(t))) kinds.add("king");
+  const prev = g.data.moves[m.ply - 2];
+  if (prev && prev.cls && prev.cls !== "inaccuracy" && prev.color !== m.color) kinds.add("punish");
+  if (m.spent != null && m.spent <= 3) kinds.add("time");
+  if (!kinds.size || (kinds.size === 1 && kinds.has("time"))) kinds.add("positional");
+  return kinds;
+}
+// the gist of a mistake as a short past-tense phrase ("missed Ra1, which wins a piece"), plus whether it names the better move
+function mistakeGist(m, x) {
+  const top = x.good.find(r => ["mate", "win", "fork", "pin"].includes(r.k));
+  if (top) {
+    const what = top.k === "mate" ? "forces checkmate" : top.k === "win" ? `wins ${amount(top.n)}` : top.k === "fork" ? "wins material with a fork" : "sets up a strong pin";
+    return { t: `missed ${m.best}, which ${what}`, named: true };
+  }
+  const bad = x.bad.join(" ");
+  if (/checkmate/.test(bad)) return { t: "allowed a forced checkmate", named: false };
+  if (/forking/.test(bad)) return { t: "walked into a fork", named: false };
+  const lost = bad.match(/(?:Your opponent|You|The opponent) wins? (a queen's worth of material|a rook's worth of material|a piece|two pawns' worth of material|a pawn)/);
+  if (lost) return { t: `gave up ${lost[1]}`, named: false };
+  const thr = bad.match(/deal with the threat (\S+)/);
+  if (thr) return { t: `didn't deal with the threat ${thr[1]}`, named: false };
+  if (/king exposed/.test(bad)) return { t: "left the king exposed", named: false };
+  const save = x.good.find(r => ["save", "defend", "threat"].includes(r.k));
+  if (save) return { t: save.k === "threat" ? "didn't stop the opponent's threat" : "left a piece in danger", named: false };
+  return { t: "let the position slip, with no quick tactic involved", named: false };
+}
+function keyLine(m, x) {
+  const g = mistakeGist(m, x);
+  const s = g.t.charAt(0).toUpperCase() + g.t.slice(1) + ".";
+  return g.named || !m.best ? s : `${s} Better was ${m.best}.`;
+}
+function buildReport(g) {
+  const meta = g.meta, side = meta.side, ms = g.data.moves;
+  if (!side) return null;
+  const opp = side === "w" ? "b" : "w";
+  const colorName = side === "w" ? "White" : "Black";
+  const series = ms.map(m => userPct(m, side));
+  const startPct = side === "w" ? (meta.startW ?? 50) : 100 - (meta.startW ?? 50);
+  const mine = ms.filter(m => m.color === side);
+  const errs = mine.filter(m => m.cls && m.cls !== "inaccuracy");
+  const explained = new Map();
+  const ex = m => { if (!explained.has(m.ply)) { let x = { good: [], bad: [] }; try { x = explainMove(m, meta, ms[m.ply - 2]); } catch (e) {} explained.set(m.ply, x); } return explained.get(m.ply); };
+  const sum = [];
+  // opening
+  const openEndIdx = Math.min(ms.length, Math.max(1, (() => { const i = ms.findIndex(m => m.phase !== "opening"); return i < 0 ? Math.min(24, ms.length) : i; })())) - 1;
+  const openPct = Math.round(series[openEndIdx]);
+  const openMove = ms[openEndIdx].no;
+  const openWord = openPct >= 60 ? "came out of the opening better" : openPct <= 40 ? "came out of the opening worse" : "came out of the opening about level";
+  sum.push(`You played ${meta.opening ? `the ${shortOpening(meta.opening)} ` : ""}as ${colorName} and ${openWord} (${openPct}% winning chances after move ${openMove}).`);
+  // peak before the biggest swing
+  const turn = errs.slice().sort((a, b) => b.drop - a.drop)[0];
+  const peakIdx = series.reduce((bi, v, i) => (v > series[bi] ? i : bi), 0);
+  const peak = Math.round(series[peakIdx]);
+  if (peak >= 70 && peakIdx > openEndIdx && (!turn || peakIdx < turn.ply)) sum.push(`You were clearly better by move ${ms[peakIdx].no} (${peak}%).`);
+  // turning point
+  if (turn) {
+    const gist = mistakeGist(turn, ex(turn));
+    sum.push(`The biggest swing came on ${moveLabel(turn)}: you ${gist.t}${gist.named || !turn.best ? "" : ` (${turn.best} was better)`}. Your winning chances went from ${Math.round(turn.wb)}% to ${Math.round(turn.wa)}%.`);
+  }
+  // how it finished
+  const lastThird = series.slice(Math.floor(series.length * 2 / 3));
+  const behindLate = lastThird.filter(v => v < 35).length >= lastThird.length / 2;
+  const aheadLate = lastThird.filter(v => v > 65).length >= lastThird.length / 2;
+  const res = meta.outcome;
+  if (res === "win") sum.push(behindLate ? "You were behind for much of the late game but still won, because your opponent didn't take their chances." : "You converted it into a win.");
+  else if (res === "loss") sum.push(peak >= 70 ? `You had the advantage at one point (up to ${peak}%) but couldn't hold on.` : aheadLate ? "You were ahead late in the game but it slipped away." : "Your opponent kept the upper hand to the end.");
+  else if (res === "draw") sum.push(peak >= 70 ? `It ended in a draw, though you had real winning chances (up to ${peak}%).` : "It ended in a draw.");
+  const myAcc = Math.round(meta.acc[side]), opAcc = Math.round(meta.acc[opp]);
+  sum.push(`Your accuracy was ${myAcc}% (opponent ${opAcc}%), with ${errs.length ? `${errs.length} serious mistake${errs.length > 1 ? "s" : ""}` : "no serious mistakes"}.`);
+  // time
+  const fastErrs = errs.filter(m => m.spent != null && m.spent <= 3).length;
+  const lowClock = errs.filter(m => (m.tags || []).some(t => t.startsWith("played in time trouble"))).length;
+  if (fastErrs >= 2) sum.push(`${fastErrs} of those mistakes were played in 3 seconds or less.`);
+  else if (lowClock) sum.push("Some mistakes came when you were short on time.");
+  // key mistakes
+  const keys = errs.slice().sort((a, b) => b.drop - a.drop).slice(0, 3).sort((a, b) => a.ply - b.ply)
+    .map(m => ({ ply: m.ply, cls: m.cls, label: moveLabel(m), text: keyLine(m, ex(m)) }));
+  // focus areas: count kinds across serious mistakes (inaccuracies too if that's all there is)
+  const pool = errs.length ? errs : mine.filter(m => m.cls);
+  const counts = {}, weight = {};
+  pool.forEach(m => classifyMistake(m, g, ex(m)).forEach(k => { counts[k] = (counts[k] || 0) + 1; weight[k] = (weight[k] || 0) + m.drop; }));
+  if (counts.time && counts.time < 2) { delete counts.time; }
+  const missedPunish = ms.filter(m => m.color !== side && m.cls && m.cls !== "inaccuracy" && ms[m.ply] && ms[m.ply].drop >= 5).length;
+  if (missedPunish > (counts.punish || 0)) { counts.punish = missedPunish; weight.punish = (weight.punish || 0) + missedPunish * 10; }
+  const order = Object.keys(counts).sort((a, b) => counts[b] - counts[a] || weight[b] - weight[a]);
+  const focus = order.filter(k => !(k === "positional" && order.length > 1)).slice(0, 2).map(k => ({ k, n: counts[k], ...FOCUS[k] }));
+  const phases = {}; errs.forEach(m => phases[m.phase] = (phases[m.phase] || 0) + 1);
+  const topPhase = Object.entries(phases).sort((a, b) => b[1] - a[1])[0];
+  const phaseNote = topPhase && errs.length >= 2 && topPhase[1] / errs.length >= 0.6 ? `Most of your mistakes came in the ${topPhase[0]}.` : "";
+  // what went well
+  const W = [];
+  const best = mine.filter(m => m.isBest).length;
+  W.push(`You found the engine's top move ${best} time${best === 1 ? "" : "s"} out of ${mine.length}.`);
+  const oppErrs = ms.filter(m => m.color === opp && m.cls && m.cls !== "inaccuracy");
+  const punished = oppErrs.filter(m => { const r = ms[m.ply]; return r && r.drop < 5; }).length;
+  if (punished) W.push(`You took advantage of ${punished === oppErrs.length ? (punished === 1 ? "your opponent's serious mistake" : `all ${punished} of your opponent's serious mistakes`) : `${punished} of your opponent's ${oppErrs.length} serious mistakes`}.`);
+  const cleanOpen = !errs.some(m => m.phase === "opening");
+  if (cleanOpen && ms.length > 20) W.push("You got through the opening without a serious mistake.");
+  return { summary: sum, keys, focus, phaseNote, well: W, myAcc, opAcc };
+}
+function renderReport(el, g) {
+  const meta = g.meta, rep = buildReport(g);
+  const resTxt = meta.outcome === "win" ? "W" : meta.outcome === "loss" ? "L" : meta.outcome === "draw" ? "D" : "–";
+  const head = `<div class="mhead"><span class="res ${meta.outcome || ""}" style="width:40px;height:40px">${resTxt}</span><div class="h"><h2 style="font-family:var(--body)">Game report</h2><span>${[meta.outcome ? cap(meta.outcome) : "", meta.side ? `${Math.round(meta.acc[meta.side])}% accuracy` : "", `${Math.ceil(g.data.moves.length / 2)} moves`].filter(Boolean).join(" · ")}</span></div></div>`;
+  if (!rep) {
+    el.innerHTML = head + `<p class="note">Reports are written for games where you played one of the sides. Step through the moves with the arrows below.</p>`;
+    return;
+  }
+  el.innerHTML = head + `
+    <div class="rep-sum">${rep.summary.map(s => `<p>${esc(s)}</p>`).join("")}</div>
+    ${rep.keys.length ? `<div class="rsec"><div class="whyh">Key mistakes</div><div class="rkeys">${rep.keys.map(k => `<button class="rkey" data-ply-jump="${k.ply}"><span class="glyph ${k.cls}">${GLYPH[k.cls]}</span><span class="rk"><b>${esc(k.label)}</b><span>${esc(k.text)}</span></span><svg class="i" viewBox="0 0 24 24" style="width:18px;height:18px;color:var(--faint)"><path d="M9 5l7 7-7 7"/></svg></button>`).join("")}</div></div>` : ""}
+    ${rep.focus.length ? `<div class="rsec"><div class="whyh">Where to focus</div>${rep.focus.map(f => `<div class="rfocus"><b>${esc(f.title)}${f.n > 1 ? ` <span class="note">· ${f.n} times this game</span>` : ""}</b><p>${esc(f.tip)}</p>${f.theme ? `<a href="https://lichess.org/training/${f.theme}" target="_blank" rel="noopener">Practice: ${esc(f.label)} puzzles ↗</a>` : ""}</div>`).join("")}${rep.phaseNote ? `<p class="note">${esc(rep.phaseNote)}</p>` : ""}</div>` : ""}
+    <div class="rsec"><div class="whyh">What went well</div><ul class="whyl good">${rep.well.map(t => `<li>${esc(t)}</li>`).join("")}</ul></div>
+    ${rep.keys.length ? `<button class="btn primary" data-act="startreview">Review your mistakes</button>` : ""}`;
+}
+if (typeof module !== "undefined") module.exports = { buildReport };
+
 // ---------- coach: hand off to Claude, keep notes ----------
 function movesText(ms, upTo) {
   let s = "";
@@ -910,10 +1044,10 @@ function renderCoach() {
   const key = m ? String(m.ply) : "summary";
   const text = m ? (g.meta.notes || {})[m.ply] : g.meta.summary;
   const editing = S.editing === key;
-  const title = m ? "Coach notes" : "Game summary";
+  const title = m ? "Coach notes" : "Claude's take on this game";
   const empty = m
     ? `Ask Claude to explain ${esc(moveLabel(m))}. Claude opens with the engine analysis filled in; paste the answer back here to keep it.`
-    : "Ask Claude for a write-up of how the game was decided and the lessons to take from it.";
+    : "Want a second opinion? Ask Claude for a write-up of this game, then paste it here to keep it.";
   box.innerHTML = `<h3><svg class="i" viewBox="0 0 24 24" style="color:var(--accent)"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg>${title}</h3>
    ${editing ? `<div class="stack"><label for="noteIn" class="note" style="font-weight:600">Paste Claude's answer or write your own note</label><textarea id="noteIn">${esc(text || "")}</textarea>
       <div class="coachacts"><button class="btn primary" data-act="savenote">Save note</button><button class="btn ghost" data-act="cancelnote">Cancel</button></div></div>`
@@ -1303,6 +1437,7 @@ document.addEventListener("click", e => {
   if (a === "editnote") { S.editing = m ? String(m.ply) : "summary"; renderCoach(); return; }
   if (a === "cancelnote") { S.editing = null; renderCoach(); return; }
   if (a === "savenote") return saveNote();
+  if (a === "startreview") return jumpErr(1);
 });
 function goHome() {
   stopLine();
@@ -1361,7 +1496,7 @@ window.addEventListener("popstate", ev => {
 
 
 // ---------- install + updates ----------
-const APP_VERSION = 5;
+const APP_VERSION = 6;
 let swReg = null;
 async function checkForUpdate(manual) {
   try {
