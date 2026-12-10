@@ -242,6 +242,9 @@ function renderInsights() {
     <div class="tile"><b>${Math.round(acc)}%</b><span>Avg accuracy</span></div>
     <div class="tile"><b>${errs.toFixed(1)}</b><span>Mistakes per game</span></div>
    </div>
+   ${(() => { const rv = mine.filter(m => m.ccAcc); if (!rv.length) return `<p class="note" style="padding:0 4px">Accuracy follows lichess's method, which counts blunders heavily. chess.com's own number (CAPS2) is calculated differently; it shows here for games you've run Game Review on.</p>`;
+      const ccAvg = rv.reduce((a, m) => a + m.ccAcc[m.side], 0) / rv.length, ours = rv.reduce((a, m) => a + m.acc[m.side], 0) / rv.length;
+      return `<p class="note" style="padding:0 4px">chess.com's Game Review average: <b>${Math.round(ccAvg)}%</b> across ${rv.length} reviewed game${rv.length > 1 ? "s" : ""} (this app: ${Math.round(ours)}% on the same games). The app follows lichess's method, which counts blunders heavily; chess.com uses its own CAPS2 formula.</p>`; })()}
    ${n >= 2 ? `<div class="stack"><div class="sh">Accuracy by game</div><div class="card trend">${trendSvg(mine.slice().reverse())}</div></div>` : ""}
    <div class="stack"><div class="sh">What to work on</div><div class="card">
     ${top.length ? top.map(([k, v]) => { const pr = PRACTICE[k] || ["Step through these moments in your games to see the pattern.", null, null];
@@ -579,7 +582,8 @@ function renderSummary() {
   const link = /^https:\/\/(www\.)?chess\.com\//.test(m.link || "") ? m.link : "";
   $("#sumBox").innerHTML = `<h3 style="font-size:15px">Game summary</h3>
    <div class="vs"><span></span><span class="h">${head[0]}</span><span class="h">${head[1]}</span>
-    ${row("Accuracy", c => Math.round(m.acc[c]) + "%")}${row("Blunders", c => m.counts[c].blunder)}${row("Mistakes", c => m.counts[c].mistake)}${row("Inaccuracies", c => m.counts[c].inaccuracy)}</div>
+    ${row("Accuracy", c => Math.round(m.acc[c]) + "%")}${m.ccAcc ? row("chess.com accuracy", c => Math.round(m.ccAcc[c]) + "%") : ""}${row("Blunders", c => m.counts[c].blunder)}${row("Mistakes", c => m.counts[c].mistake)}${row("Inaccuracies", c => m.counts[c].inaccuracy)}</div>
+   <p class="note">Accuracy here follows lichess's method, where blunders count heavily.${m.ccAcc ? " chess.com uses its own CAPS2 formula, so its number is usually different." : " Run Game Review on chess.com and its accuracy shows here after the next sync."}</p>
    <div class="stack"><span class="sh" style="padding:0">${me ? "Your" : "Key"} mistakes</span>
     <div class="keys">${keys.map(x => `<button class="chip" data-ply-jump="${x.ply}"><span class="glyph ${x.cls}" style="min-width:18px;height:18px;font-size:10px">${GLYPH[x.cls]}</span>${esc(moveLabel(x))}</button>`).join("") || '<span class="note">None. Clean game.</span>'}</div></div>
    <div class="inrow" style="justify-content:space-between;align-items:center">${link ? `<a href="${esc(link)}" target="_blank" rel="noopener" style="font-size:14px;font-weight:600">View on chess.com ↗</a>` : "<span></span>"}<button id="delBtn" class="btn sm ghost danger">Delete game</button></div>`;
@@ -922,7 +926,7 @@ function buildReport(g) {
   else if (res === "loss") sum.push(peak >= 70 ? `You had the advantage at one point (up to ${peak}%) but couldn't hold on.` : aheadLate ? "You were ahead late in the game but it slipped away." : "Your opponent kept the upper hand to the end.");
   else if (res === "draw") sum.push(peak >= 70 ? `It ended in a draw, though you had real winning chances (up to ${peak}%).` : "It ended in a draw.");
   const myAcc = Math.round(meta.acc[side]), opAcc = Math.round(meta.acc[opp]);
-  sum.push(`Your accuracy was ${myAcc}% (opponent ${opAcc}%), with ${errs.length ? `${errs.length} serious mistake${errs.length > 1 ? "s" : ""}` : "no serious mistakes"}.`);
+  sum.push(`Your accuracy was ${myAcc}% (opponent ${opAcc}%), with ${errs.length ? `${errs.length} serious mistake${errs.length > 1 ? "s" : ""}` : "no serious mistakes"}.${meta.ccAcc ? ` chess.com's Game Review scored you ${Math.round(meta.ccAcc[side])}%.` : ""}`);
   // time
   const fastErrs = errs.filter(m => m.spent != null && m.spent <= 3).length;
   const lowClock = errs.filter(m => (m.tags || []).some(t => t.startsWith("played in time trouble"))).length;
@@ -957,7 +961,7 @@ function buildReport(g) {
 function renderReport(el, g) {
   const meta = g.meta, rep = buildReport(g);
   const resTxt = meta.outcome === "win" ? "W" : meta.outcome === "loss" ? "L" : meta.outcome === "draw" ? "D" : "–";
-  const head = `<div class="mhead"><span class="res ${meta.outcome || ""}" style="width:40px;height:40px">${resTxt}</span><div class="h"><h2 style="font-family:var(--body)">Game report</h2><span>${[meta.outcome ? cap(meta.outcome) : "", meta.side ? `${Math.round(meta.acc[meta.side])}% accuracy` : "", `${Math.ceil(g.data.moves.length / 2)} moves`].filter(Boolean).join(" · ")}</span></div></div>`;
+  const head = `<div class="mhead"><span class="res ${meta.outcome || ""}" style="width:40px;height:40px">${resTxt}</span><div class="h"><h2 style="font-family:var(--body)">Game report</h2><span>${[meta.outcome ? cap(meta.outcome) : "", meta.side ? `${Math.round(meta.acc[meta.side])}% accuracy${meta.ccAcc ? ` (chess.com ${Math.round(meta.ccAcc[meta.side])}%)` : ""}` : "", `${Math.ceil(g.data.moves.length / 2)} moves`].filter(Boolean).join(" · ")}</span></div></div>`;
   if (!rep) {
     el.innerHTML = head + `<p class="note">Reports are written for games where you played one of the sides. Step through the moves with the arrows below.</p>`;
     return;
@@ -1164,12 +1168,27 @@ async function exportGames() {
     toast(`Saved ${games.length} game${games.length > 1 ? "s" : ""} to ${name}`);
   } catch (e) { toast("Couldn't create the backup."); }
 }
+function upgradeAccuracy(meta, data) {
+  if (!meta || !data || !Array.isArray(data.moves) || meta.accMethod === ACC_METHOD) return false;
+  meta.acc = gameAccuracy(data.moves, data.startFen); meta.accMethod = ACC_METHOD;
+  return true;
+}
+async function upgradeAllAccuracy() {
+  const stale = [...S.games.entries()].filter(([, m]) => m.accMethod !== ACC_METHOD);
+  if (!stale.length) return 0;
+  let datas; try { datas = await store.all("analyses"); } catch (e) { return 0; }
+  const entries = [];
+  for (const [id, m] of stale) { const d = S.data.get(id) || datas.get(id); if (upgradeAccuracy(m, d)) entries.push(["games", id, m], ["analyses", id, d]); }
+  if (entries.length) { try { await store.putMany(entries); } catch (e) {} }
+  return entries.length / 2;
+}
 async function importBundle(obj, { overwrite = true } = {}) {
   if (!obj || !Array.isArray(obj.games)) throw new Error("That file isn't a Chess Review Lab backup.");
   const entries = []; let n = 0;
   for (const g of obj.games) {
     if (!g || typeof g.id !== "string" || !g.meta || !g.data || !Array.isArray(g.data.moves)) continue;
     if (!overwrite && S.games.has(g.id)) continue;
+    upgradeAccuracy(g.meta, g.data);
     entries.push(["games", g.id, g.meta], ["analyses", g.id, g.data]);
     S.games.set(g.id, g.meta); S.data.set(g.id, g.data); n++;
   }
@@ -1203,6 +1222,13 @@ const ccNorm = s => String(s || "").trim().toLowerCase();
 // a key that matches the same game whether it was pasted or synced
 function matchKey(white, black, date, ucis) {
   return [ccNorm(white), ccNorm(black), String(date || "").replace(/\./g, "-"), ucis.join("")].join("|");
+}
+// chess.com adds an accuracy to a game in its feed once Game Review has been run on it
+function readCcAcc(g) {
+  const a = g && (g.accuracies || g.accuracy);
+  if (!a || typeof a !== "object") return null;
+  const w = Number(a.white), b = Number(a.black);
+  return isFinite(w) && isFinite(b) && (w > 0 || b > 0) ? { w: Math.round(w * 10) / 10, b: Math.round(b * 10) / 10 } : null;
 }
 async function libraryKeys() {
   const keys = new Set();
@@ -1240,25 +1266,34 @@ async function ccSync({ quiet = false } = {}) {
     const keys = await libraryKeys();
     const skip = new Set(CC.cfg.skip || []);
     const list = [];
+    const idByKey = new Map([...S.games.entries()].filter(([, m]) => m.mkey).map(([id, m]) => [m.mkey, id]));
+    const ccPatches = [];
     for (const g of raw) {
       if (!g || !g.pgn || (g.rules && g.rules !== "chess") || skip.has(g.url)) continue;
       let game;
       try { game = parseGame(splitGames(g.pgn)[0]); } catch (e) { continue; }
       const h = game.headers;
       const mkey = matchKey(h.White, h.Black, h.Date, game.moves.map(m => m.uci));
-      if (keys.has(mkey)) continue;
+      const ccAcc = readCcAcc(g);
+      if (keys.has(mkey)) {
+        // already in the app: pick up chess.com's accuracy once Game Review has been run on it
+        const id = idByKey.get(mkey), meta = id && S.games.get(id);
+        if (meta && ccAcc && (!meta.ccAcc || meta.ccAcc.w !== ccAcc.w || meta.ccAcc.b !== ccAcc.b)) { meta.ccAcc = ccAcc; if (!meta.link && g.url) meta.link = g.url; ccPatches.push(["games", id, meta]); }
+        continue;
+      }
       const meW = ccNorm(g.white && g.white.username) === user;
       const me = meW ? g.white : g.black, opp = meW ? g.black : g.white;
       const res = (me && me.result) || "";
       const outcome = res === "win" ? "win" : ["checkmated", "resigned", "timeout", "abandoned", "lose"].includes(res) ? "loss" : res ? "draw" : "";
       list.push({
-        url: g.url, end: g.end_time || 0, pgn: g.pgn, game, mkey, outcome,
+        url: g.url, end: g.end_time || 0, pgn: g.pgn, game, mkey, outcome, ccAcc,
         opp: (opp && opp.username) || "?", oppElo: (opp && opp.rating) || "",
         tclass: TCLASS[g.time_class] || "", tc: g.time_control || "", date: (h.Date || "").replace(/\./g, "-"),
       });
     }
     list.sort((a, b) => b.end - a.end);
     CC.recent = list;
+    if (ccPatches.length) { try { for (const [s, id, v] of ccPatches) await store.put(s, id, v); } catch (e) {} renderLibrary(); if (S.cur && S.games.get(S.cur.id)) { S.cur.meta = S.games.get(S.cur.id); renderSummary(); if (S.p === 0) renderPanel(); } }
     CC.cfg.lastSync = Date.now();
     if (CC.cfg.since == null) {
       // first sync after linking: analyze the 3 most recent games, list the rest
@@ -1325,6 +1360,7 @@ async function ccRun() {
       if (item.url) rec.meta.link = item.url;
       const id = gameId(item.game);
       const prev = S.games.get(id); if (prev) { rec.meta.notes = prev.notes || {}; rec.meta.summary = prev.summary || ""; }
+      if (item.ccAcc) rec.meta.ccAcc = item.ccAcc;
       await saveGame(id, rec);
       CC.recent = CC.recent.filter(x => x.url !== item.url);
       CC.done++;
@@ -1496,7 +1532,7 @@ window.addEventListener("popstate", ev => {
 
 
 // ---------- install + updates ----------
-const APP_VERSION = 6;
+const APP_VERSION = 7;
 let swReg = null;
 async function checkForUpdate(manual) {
   try {
@@ -1556,6 +1592,7 @@ if ("serviceWorker" in navigator && location.protocol !== "file:") {
   checkForUpdate(false);
   dbReady = true;
   renderLibrary();
+  upgradeAllAccuracy().then(n => { if (n) { renderLibrary(); if (S.cur) { renderSummary(); renderPanel(); } } }).catch(() => {});
   ccInit();
   // shared from another app (Android share sheet)
   const qs = new URLSearchParams(location.search);

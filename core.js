@@ -248,6 +248,52 @@ async function analyzeGame(game, opts, engine) {
   return buildRecord(game, moves, side, depth, Math.round(startWhite * 10) / 10);
 }
 
+// ---------- game accuracy, following lichess's published method (lichess.org/page/accuracy) ----------
+// Win% with evals capped at +/-10 pawns; move accuracy from the drop in the mover's Win%;
+// game accuracy = average of a volatility-weighted mean and a harmonic mean of the move accuracies.
+const ACC_METHOD = "lichess-1";
+function lichessWin(cp) { cp = Math.max(-1000, Math.min(1000, cp)); return 50 + 50 * (2 / (1 + Math.exp(-0.00368208 * cp)) - 1); }
+function evalToWhiteWin(s) { // stored evals are White's view: "+1.23", "-0.40", "#3", "#-2", or a result "1-0" / "0-1" / "½-½"
+  s = String(s == null ? "" : s).trim();
+  if (s === "1-0") return 100; if (s === "0-1") return 0; if (s === "½-½" || s === "1/2-1/2") return 50;
+  if (s.startsWith("#")) { const n = parseInt(s.slice(1), 10); return isNaN(n) || n === 0 ? null : lichessWin(n > 0 ? 1000 : -1000); }
+  const v = parseFloat(s); return isNaN(v) ? null : lichessWin(v * 100);
+}
+function lichessMoveAcc(before, after) { // both from the mover's side
+  if (after >= before) return 100;
+  const raw = 103.1668100711649 * Math.exp(-0.04354415386753951 * (before - after)) - 3.166924740191411;
+  return Math.max(0, Math.min(100, raw + 1)); // lichess adds 1 for analysis uncertainty
+}
+function stdDev(xs) { const m = xs.reduce((a, b) => a + b, 0) / xs.length; return Math.sqrt(xs.reduce((a, b) => a + (b - m) * (b - m), 0) / xs.length); }
+function combineAccuracies(items) { // items: [{acc, weight}] -> average of weighted mean and harmonic mean
+  if (!items.length) return null;
+  const wsum = items.reduce((a, x) => a + x.weight, 0);
+  const weighted = items.reduce((a, x) => a + x.acc * x.weight, 0) / wsum;
+  const harmonic = items.length / items.reduce((a, x) => a + 1 / Math.max(1, x.acc), 0);
+  return (weighted + harmonic) / 2;
+}
+function gameAccuracy(moves, startFen) {
+  if (!moves || !moves.length) return { w: 0, b: 0 };
+  const standardStart = !startFen || startFen === START_FEN;
+  const wp = [standardStart ? lichessWin(15) : evalToWhiteWin(moves[0].evB)];
+  moves.forEach(m => wp.push(evalToWhiteWin(m.ev)));
+  for (let i = 0; i < wp.length; i++) if (wp[i] == null) wp[i] = i ? wp[i - 1] : 50;
+  const n = moves.length;
+  const size = Math.max(2, Math.min(8, Math.floor(n / 10)));
+  const windows = [];
+  for (let i = 0; i < Math.max(0, size - 2); i++) windows.push(wp.slice(0, size));
+  for (let i = 0; i + size <= wp.length; i++) windows.push(wp.slice(i, i + size));
+  if (!windows.length) windows.push(wp);
+  const weights = windows.map(w => Math.max(0.5, Math.min(12, stdDev(w))));
+  const per = { w: [], b: [] };
+  moves.forEach((m, i) => {
+    const white = m.color === "w";
+    const before = white ? wp[i] : 100 - wp[i], after = white ? wp[i + 1] : 100 - wp[i + 1];
+    per[m.color].push({ acc: lichessMoveAcc(before, after), weight: weights[Math.min(i, weights.length - 1)] });
+  });
+  const r = x => x == null ? 0 : Math.round(x * 10) / 10;
+  return { w: r(combineAccuracies(per.w)), b: r(combineAccuracies(per.b)) };
+}
 function summarize(moves, color) {
   const ms = moves.filter(m => m.color === color);
   const acc = ms.length ? ms.reduce((a, m) => a + m.acc, 0) / ms.length : 0;
@@ -282,7 +328,7 @@ function buildRecord(game, moves, side, depth, startW) {
       white: h.White || "White", black: h.Black || "Black", whiteElo: h.WhiteElo || "", blackElo: h.BlackElo || "",
       date: (h.Date || "").replace(/\./g, "-"), result: res, tc: h.TimeControl || "", opening: openingName(h),
       side, outcome, plies: moves.length, depth, engine: "Stockfish 19 (browser)",
-      acc: { w: summarize(moves, "w").acc, b: summarize(moves, "b").acc },
+      acc: gameAccuracy(moves, game.startFen), accMethod: ACC_METHOD,
       counts: { w: summarize(moves, "w"), b: summarize(moves, "b") },
       myTags, myPhase, startW, createdAt: new Date().toISOString(), notes: {}, summary: "",
       link: h.Link || h.Site || "",
@@ -295,4 +341,4 @@ function gameId(game) {
   let x = 2166136261; for (let i = 0; i < s.length; i++) { x ^= s.charCodeAt(i); x = Math.imul(x, 16777619) >>> 0; }
   return "g" + x.toString(36) + game.moves.length;
 }
-if (typeof module !== "undefined") module.exports = { splitGames, parseGame, analyzeGame, gameId, winPct };
+if (typeof module !== "undefined") module.exports = { splitGames, parseGame, analyzeGame, gameId, winPct, gameAccuracy, combineAccuracies, lichessMoveAcc, ACC_METHOD };
