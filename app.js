@@ -245,7 +245,7 @@ function renderInsights() {
    ${(() => { const rv = mine.filter(m => m.ccAcc); if (!rv.length) return `<p class="note" style="padding:0 4px">Accuracy follows lichess's method, which counts blunders heavily. chess.com's own number (CAPS2) is calculated differently; it shows here for games you've run Game Review on.</p>`;
       const ccAvg = rv.reduce((a, m) => a + m.ccAcc[m.side], 0) / rv.length, ours = rv.reduce((a, m) => a + m.acc[m.side], 0) / rv.length;
       return `<p class="note" style="padding:0 4px">chess.com's Game Review average: <b>${Math.round(ccAvg)}%</b> across ${rv.length} reviewed game${rv.length > 1 ? "s" : ""} (this app: ${Math.round(ours)}% on the same games). The app follows lichess's method, which counts blunders heavily; chess.com uses its own CAPS2 formula.</p>`; })()}
-   ${n >= 2 ? `<div class="stack"><div class="sh">Accuracy by game</div><div class="card trend">${trendSvg(mine.slice().reverse())}</div></div>` : ""}
+   <div id="accSec" class="stack"></div>
    <div class="stack"><div class="sh">What to work on</div><div class="card">
     ${top.length ? top.map(([k, v]) => { const pr = PRACTICE[k] || ["Step through these moments in your games to see the pattern.", null, null];
       return `<div class="weak"><div class="wt"><b>${esc(cap(k))}</b><span>${v}×</span></div><div class="track"><i style="width:${(v / mx) * 100}%"></i></div>
@@ -256,6 +256,7 @@ function renderInsights() {
     ${ph.map(([k, v]) => `<div class="brow"><span>${cap(k)}</span><span class="track"><i style="width:${(v / pmx) * 100}%"></i></span><span class="c">${v}</span></div>`).join("")}
    </div></div>
    <div class="stack"><div class="sh">By color</div><div class="card split">${colorCell("As White", cw)}${colorCell("As Black", cb)}</div></div>`;
+  renderAccSection();
 }
 function trendSvg(games) {
   const W = 340, H = 120, P = { l: 38, r: 10, t: 10, b: 20 };
@@ -270,6 +271,121 @@ function trendSvg(games) {
   return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Your accuracy in each game, oldest to newest">${grid}<path class="ar" d="${area}"/><polyline class="ln" points="${pts}"/>
     ${v.map((a, i) => `<circle cx="${x(i).toFixed(1)}" cy="${y(a).toFixed(1)}" r="${i === v.length - 1 ? 4.5 : 3.5}" class="${i === v.length - 1 ? "last" : ""}"/>`).join("")}${xl}</svg>`;
 }
+
+// ---------- Insights: accuracy over time ----------
+S.accv = Object.assign({ range: "all", color: "all", tc: "all" }, (() => { try { return JSON.parse(LS("crl-accview") || "null") || {}; } catch (e) { return {}; } })());
+S.accPts = [];
+function accGames() {
+  const rows = sortedGames().filter(([, m]) => m.side && m.acc && isFinite(m.acc[m.side]))
+    .map(([id, m]) => ({ id, m, day: Date.parse((m.date || "").slice(0, 10) + "T00:00:00") || Date.parse(m.createdAt || "") || 0 }))
+    .sort((a, b) => a.day - b.day || String(a.m.createdAt || "").localeCompare(String(b.m.createdAt || "")));
+  // spread games played on the same day across that day so their dots don't sit on top of each other
+  const byDay = new Map(); rows.forEach(r => { if (!byDay.has(r.day)) byDay.set(r.day, []); byDay.get(r.day).push(r); });
+  byDay.forEach(list => list.forEach((r, k) => { r.t = r.day + (k + 1) / (list.length + 1) * 86400000; }));
+  return rows;
+}
+function accFiltered(all) {
+  const v = S.accv, now = Date.now();
+  return all.filter(x => (v.color === "all" || x.m.side === v.color)
+    && (v.tc === "all" || tcClass(x.m.tc) === v.tc)
+    && (v.range === "all" || x.t >= now - (+v.range) * 86400000));
+}
+const avg = xs => xs.reduce((a, b) => a + b, 0) / xs.length;
+function accHeadline(f) {
+  if (!f.length) return "No games match these filters.";
+  const vals = f.map(x => x.m.acc[x.m.side]);
+  const best = f.reduce((b, x) => (x.m.acc[x.m.side] > b.m.acc[b.m.side] ? x : b), f[0]);
+  const bestTxt = ` Best: <b>${Math.round(best.m.acc[best.m.side])}%</b> vs ${esc(oppName(best.m))} (${esc(shortDate(best.m.date))}).`;
+  if (f.length >= 6) {
+    const last = avg(vals.slice(-5)), earlier = vals.slice(-10, -5), prev = avg(earlier);
+    const d = Math.round(last - prev);
+    const dir = d > 0 ? `up ${d} point${d === 1 ? "" : "s"}` : d < 0 ? `down ${-d} point${d === -1 ? "" : "s"}` : "level";
+    const vs = earlier.length === 5 ? "the 5 games before" : `your ${earlier.length} earlier game${earlier.length > 1 ? "s" : ""}`;
+    return `Last 5 games: <b>${Math.round(last)}%</b> average, ${dir} ${d === 0 ? "with" : "from"} ${vs}.${bestTxt}`;
+  }
+  return `Average: <b>${Math.round(avg(vals))}%</b> over ${f.length} game${f.length > 1 ? "s" : ""}.${f.length > 1 ? bestTxt : ""}${f.length < 6 ? " The trend gets clearer after a few more games." : ""}`;
+}
+function fseg(key, opts) {
+  return `<div class="fseg" role="group">${opts.map(([v, l]) => `<button data-accf="${key}" data-v="${v}" class="${S.accv[key] === v ? "on" : ""}" aria-pressed="${S.accv[key] === v}">${l}</button>`).join("")}</div>`;
+}
+function renderAccSection() {
+  const host = $("#accSec"); if (!host) return;
+  const all = accGames();
+  if (all.length < 2) { host.innerHTML = ""; return; }
+  const classes = [...new Set(all.map(x => tcClass(x.m.tc)).filter(Boolean))];
+  if (S.accv.tc !== "all" && !classes.includes(S.accv.tc)) S.accv.tc = "all";
+  const f = accFiltered(all);
+  const hasCC = f.some(x => x.m.ccAcc);
+  host.innerHTML = `<div class="sh">Accuracy over time</div>
+   <div class="card accard">
+    <div class="accfilters">${fseg("range", [["all", "All"], ["90", "90 days"], ["30", "30 days"]])}${fseg("color", [["all", "Both"], ["w", "White"], ["b", "Black"]])}${classes.length > 1 ? fseg("tc", [["all", "All"], ...classes.map(c => [c, c])]) : ""}</div>
+    <p class="acchead">${accHeadline(f)}</p>
+    ${f.length ? `<div class="acclegend"><span><i class="lg-dot"></i>Each game</span>${f.length >= 3 ? `<span><i class="lg-line"></i>5-game average</span>` : ""}${hasCC ? `<span><i class="lg-dia"></i>chess.com</span>` : ""}</div>
+    <div class="accplot" id="accPlot"></div><div id="accTip" class="acctip" hidden></div>
+    <details class="acctable"><summary>Show as a list</summary><div class="tblwrap"><table><thead><tr><th>Date</th><th>Opponent</th><th>Result</th><th>Accuracy</th>${hasCC ? "<th>chess.com</th>" : ""}</tr></thead><tbody>
+      ${f.slice().reverse().map(x => `<tr><td>${esc(shortDate(x.m.date))}</td><td>${esc(oppName(x.m))}</td><td>${x.m.outcome ? cap(x.m.outcome) : "–"}</td><td>${Math.round(x.m.acc[x.m.side])}%</td>${hasCC ? `<td>${x.m.ccAcc ? Math.round(x.m.ccAcc[x.m.side]) + "%" : "–"}</td>` : ""}</tr>`).join("")}
+    </tbody></table></div></details>` : ""}
+   </div>`;
+  if (f.length) drawAccPlot(f);
+}
+function drawAccPlot(f) {
+  const el = $("#accPlot"); if (!el) return;
+  const W = Math.max(260, Math.round(el.clientWidth || 340)), H = 200, P = { l: 36, r: 12, t: 10, b: 24 };
+  const vals = f.map(x => x.m.acc[x.m.side]).concat(f.filter(x => x.m.ccAcc).map(x => x.m.ccAcc[x.m.side]));
+  const lo = Math.max(0, Math.min(60, Math.floor((Math.min(...vals) - 5) / 10) * 10)), hi = 100;
+  let t0 = f[0].t, t1 = f[f.length - 1].t; if (t1 - t0 < 86400000) { t0 -= 43200000; t1 += 43200000; }
+  const x = t => P.l + (W - P.l - P.r) * (t - t0) / (t1 - t0);
+  const y = v => P.t + (H - P.t - P.b) * (1 - (v - lo) / (hi - lo));
+  const step = (hi - lo) > 50 ? 20 : 10;
+  let g = "";
+  for (let v = lo; v <= hi; v += step) g += `<line class="g" x1="${P.l}" x2="${W - P.r}" y1="${y(v)}" y2="${y(v)}"/><text class="ax" x="${P.l - 6}" y="${y(v) + 3.5}" text-anchor="end">${v}%</text>`;
+  // date labels: first, last and up to two in between, never overlapping
+  const nLab = Math.min(4, Math.max(2, Math.floor((W - P.l - P.r) / 80)));
+  const labT = [...new Set(Array.from({ length: nLab }, (_, i) => t0 + (t1 - t0) * i / (nLab - 1)).map(t => shortDate(new Date(t).toISOString().slice(0, 10))))];
+  labT.forEach((lab, i) => { const tx = P.l + (W - P.l - P.r) * i / Math.max(1, labT.length - 1); g += `<text class="ax" x="${tx}" y="${H - 6}" text-anchor="${i === 0 ? "start" : i === labT.length - 1 ? "end" : "middle"}">${esc(lab)}</text>`; });
+  // 5-game rolling average
+  let roll = "";
+  if (f.length >= 3) {
+    const pts = f.map((p, i) => { const win = f.slice(Math.max(0, i - 4), i + 1).map(q => q.m.acc[q.m.side]); return [x(p.t), y(avg(win))]; });
+    roll = `<path class="s1-line" d="M${pts.map(p => p.map(n => n.toFixed(1)).join(",")).join(" L")}"/>`;
+  }
+  // chess.com series: dashed line + diamonds
+  const cc = f.filter(p => p.m.ccAcc);
+  const ccLine = cc.length >= 2 ? `<path class="s2-line" d="M${cc.map(p => `${x(p.t).toFixed(1)},${y(p.m.ccAcc[p.m.side]).toFixed(1)}`).join(" L")}"/>` : "";
+  const ccDia = cc.map(p => { const cx = x(p.t), cy = y(p.m.ccAcc[p.m.side]); return `<rect class="s2-dot" x="${(cx - 4.5).toFixed(1)}" y="${(cy - 4.5).toFixed(1)}" width="9" height="9" transform="rotate(45 ${cx.toFixed(1)} ${cy.toFixed(1)})"/>`; }).join("");
+  const dots = f.map((p, i) => `<circle class="s1-dot${i === f.length - 1 ? " last" : ""}" cx="${x(p.t).toFixed(1)}" cy="${y(p.m.acc[p.m.side]).toFixed(1)}" r="4.5"/>`).join("");
+  const hits = f.map((p, i) => `<circle class="hit" data-acc-i="${i}" tabindex="0" role="button" aria-label="${esc(`${shortDate(p.m.date)}, ${p.m.outcome || "game"} vs ${oppName(p.m)}, ${Math.round(p.m.acc[p.m.side])}% accuracy`)}" cx="${x(p.t).toFixed(1)}" cy="${y(p.m.acc[p.m.side]).toFixed(1)}" r="14"/>`).join("");
+  S.accPts = f.map(p => ({ p, cx: x(p.t), cy: y(p.m.acc[p.m.side]), W }));
+  el.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Your accuracy in each game over time">${g}${ccLine}${roll}${ccDia}${dots}${hits}</svg>`;
+}
+function showAccTip(i) {
+  const tip = $("#accTip"), pt = S.accPts[i]; if (!tip || !pt) return;
+  const m = pt.p.m, side = m.side;
+  tip.innerHTML = `<div class="tt-h">${esc(shortDate(m.date))} · ${m.outcome ? cap(m.outcome) : "Game"} vs ${esc(oppName(m))}</div>
+    <div class="tt-r"><i class="lg-dot"></i>Accuracy <b>${Math.round(m.acc[side])}%</b></div>
+    ${m.ccAcc ? `<div class="tt-r"><i class="lg-dia"></i>chess.com <b>${Math.round(m.ccAcc[side])}%</b></div>` : ""}
+    <button class="btn sm primary" data-open="${esc(pt.p.id)}">Open game ›</button>`;
+  tip.hidden = false;
+  const tw = tip.offsetWidth, th = tip.offsetHeight;
+  let left = pt.cx - tw / 2; left = Math.max(4, Math.min(left, pt.W - tw - 4));
+  let top = pt.cy - th - 14; if (top < 0) top = pt.cy + 16;
+  const plot = $("#accPlot");
+  tip.style.left = (left + plot.offsetLeft) + "px"; tip.style.top = (top + plot.offsetTop) + "px";
+}
+document.addEventListener("click", e => {
+  const fb = e.target.closest("[data-accf]");
+  if (fb) { S.accv[fb.dataset.accf] = fb.dataset.v; LS("crl-accview", JSON.stringify(S.accv)); renderAccSection(); return; }
+  const hit = e.target.closest("[data-acc-i]");
+  if (hit) { showAccTip(+hit.getAttribute("data-acc-i")); return; }
+  const tip = $("#accTip");
+  if (tip && !tip.hidden && !e.target.closest("#accTip")) tip.hidden = true;
+});
+document.addEventListener("keydown", e => {
+  const hit = e.target.closest && e.target.closest("[data-acc-i]");
+  if (hit && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); showAccTip(+hit.getAttribute("data-acc-i")); }
+});
+let accResizeT = null;
+window.addEventListener("resize", () => { clearTimeout(accResizeT); accResizeT = setTimeout(() => { if (S.tab === "Insights" && !$("#tabInsights").hidden) renderAccSection(); }, 150); });
 
 // ---------- game view ----------
 async function openGame(id, push = true) {
@@ -1532,7 +1648,7 @@ window.addEventListener("popstate", ev => {
 
 
 // ---------- install + updates ----------
-const APP_VERSION = 7;
+const APP_VERSION = 8;
 let swReg = null;
 async function checkForUpdate(manual) {
   try {
