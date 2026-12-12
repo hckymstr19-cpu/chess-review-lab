@@ -230,7 +230,7 @@ function renderInsights() {
   const n = mine.length;
   const W = mine.filter(m => m.outcome === "win").length, L = mine.filter(m => m.outcome === "loss").length, D = mine.filter(m => m.outcome === "draw").length;
   const acc = mine.reduce((a, m) => a + (m.acc?.[m.side] || 0), 0) / n;
-  const errs = mine.reduce((a, m) => a + (m.counts?.[m.side]?.blunder || 0) + (m.counts?.[m.side]?.mistake || 0), 0) / n;
+  const bpg = mine.reduce((a, m) => a + (m.counts?.[m.side]?.blunder || 0), 0) / n;
   const tags = {}, phase = {};
   mine.forEach(m => {
     Object.entries(m.myTags || {}).forEach(([k, v]) => { if (!k.startsWith("no simple")) tags[k] = (tags[k] || 0) + v; });
@@ -249,7 +249,7 @@ function renderInsights() {
     <div class="tile"><b>${n}</b><span>Games</span></div>
     <div class="tile"><b>${W}–${D}–${L}</b><span>Won–Drawn–Lost</span></div>
     <div class="tile"><b>${Math.round(acc)}%</b><span>Avg accuracy</span></div>
-    <div class="tile"><b>${errs.toFixed(1)}</b><span>Mistakes per game</span></div>
+    <div class="tile"><b>${bpg.toFixed(1)}</b><span>Blunders per game</span></div>
    </div>
    ${(() => { const rv = mine.filter(m => m.ccAcc); if (!rv.length) return `<p class="note" style="padding:0 4px">Accuracy follows lichess's method, which counts blunders heavily. chess.com's own number (CAPS2) is calculated differently; it shows here for games you've run Game Review on.</p>`;
       const ccAvg = rv.reduce((a, m) => a + m.ccAcc[m.side], 0) / rv.length, ours = rv.reduce((a, m) => a + m.acc[m.side], 0) / rv.length;
@@ -325,17 +325,96 @@ function renderAccSection() {
   if (S.accv.tc !== "all" && !classes.includes(S.accv.tc)) S.accv.tc = "all";
   const f = accFiltered(all);
   const hasCC = f.some(x => x.m.ccAcc);
-  host.innerHTML = `<div class="sh">Accuracy over time</div>
+  host.innerHTML = `<div class="sh">Progress over time</div>
+   <div class="accfilters">${fseg("range", [["all", "All"], ["90", "90 days"], ["30", "30 days"]])}${fseg("color", [["all", "Both"], ["w", "White"], ["b", "Black"]])}${classes.length > 1 ? fseg("tc", [["all", "All"], ...classes.map(c => [c, c])]) : ""}</div>
    <div class="card accard">
-    <div class="accfilters">${fseg("range", [["all", "All"], ["90", "90 days"], ["30", "30 days"]])}${fseg("color", [["all", "Both"], ["w", "White"], ["b", "Black"]])}${classes.length > 1 ? fseg("tc", [["all", "All"], ...classes.map(c => [c, c])]) : ""}</div>
+    <h3 class="cht">Accuracy</h3>
     <p class="acchead">${accHeadline(f)}</p>
     ${f.length ? `<div class="acclegend"><span><i class="lg-dot"></i>Each game</span>${f.length >= 3 ? `<span><i class="lg-line"></i>5-game average</span>` : ""}${hasCC ? `<span><i class="lg-dia"></i>chess.com</span>` : ""}</div>
     <div class="accplot" id="accPlot"></div><div id="accTip" class="acctip" hidden></div>
     <details class="acctable"><summary>Show as a list</summary><div class="tblwrap"><table><thead><tr><th>Date</th><th>Opponent</th><th>Result</th><th>Accuracy</th>${hasCC ? "<th>chess.com</th>" : ""}</tr></thead><tbody>
       ${f.slice().reverse().map(x => `<tr><td>${esc(shortDate(x.m.date))}</td><td>${esc(oppName(x.m))}</td><td>${x.m.outcome ? cap(x.m.outcome) : "–"}</td><td>${Math.round(x.m.acc[x.m.side])}%</td>${hasCC ? `<td>${x.m.ccAcc ? Math.round(x.m.ccAcc[x.m.side]) + "%" : "–"}</td>` : ""}</tr>`).join("")}
     </tbody></table></div></details>` : ""}
+   </div>
+   ${blunderCard(f)}`;
+  if (f.length) { drawAccPlot(f); drawBlPlot(f); }
+}
+// ---------- Insights: blunders per game ----------
+const blN = m => m.counts?.[m.side]?.blunder || 0;
+const plural = (n, w) => `${n} ${w}${n === 1 ? "" : "s"}`;
+const fmt1 = v => (Math.round(v * 10) / 10).toFixed(1).replace(/\.0$/, "");
+function blHeadline(f) {
+  if (!f.length) return "No games match these filters.";
+  const vals = f.map(x => blN(x.m)), clean = vals.filter(v => v === 0).length;
+  const cleanTxt = ` Blunder-free games: <b>${clean}</b> of ${f.length}.`;
+  if (f.length >= 6) {
+    const last = avg(vals.slice(-5)), earlier = vals.slice(-10, -5), prev = avg(earlier);
+    const vs = earlier.length === 5 ? "the 5 games before" : `your ${plural(earlier.length, "earlier game")}`;
+    const d = Math.round((last - prev) * 10) / 10;
+    const dir = d < 0 ? `down from ${fmt1(prev)} in ${vs} (fewer is better)` : d > 0 ? `up from ${fmt1(prev)} in ${vs}` : `the same as ${vs}`;
+    return `Last 5 games: <b>${fmt1(last)}</b> blunder${last === 1 ? "" : "s"} per game, ${dir}.${cleanTxt}`;
+  }
+  return `Average: <b>${fmt1(avg(vals))}</b> blunder${avg(vals) === 1 ? "" : "s"} per game over ${plural(f.length, "game")}.${cleanTxt}${f.length < 6 ? " The trend gets clearer after a few more games." : ""}`;
+}
+function blunderCard(f) {
+  return `<div class="card accard">
+    <h3 class="cht">Blunders per game</h3>
+    <p class="acchead">${blHeadline(f)}</p>
+    ${f.length ? `<div class="acclegend"><span><i class="lg-bar"></i>Blunders in each game</span>${f.length >= 3 ? `<span><i class="lg-line s3"></i>5-game average</span>` : ""}</div>
+    <div class="accplot" id="blPlot"></div><div id="blTip" class="acctip" hidden></div>
+    <p class="note">A blunder is a move that drops your winning chances by 30% or more. A short mark on the baseline means a blunder-free game.</p>
+    <details class="acctable"><summary>Show as a list</summary><div class="tblwrap"><table><thead><tr><th>Date</th><th>Opponent</th><th>Result</th><th>Blunders</th><th>Mistakes</th></tr></thead><tbody>
+      ${f.slice().reverse().map(x => `<tr><td>${esc(shortDate(x.m.date))}</td><td>${esc(oppName(x.m))}</td><td>${x.m.outcome ? cap(x.m.outcome) : "–"}</td><td>${blN(x.m)}</td><td>${x.m.counts?.[x.m.side]?.mistake || 0}</td></tr>`).join("")}
+    </tbody></table></div></details>` : ""}
    </div>`;
-  if (f.length) drawAccPlot(f);
+}
+S.blPts = [];
+function drawBlPlot(f) {
+  const el = $("#blPlot"); if (!el) return;
+  const W = Math.max(260, Math.round(el.clientWidth || 340)), H = 170, P = { l: 28, r: 12, t: 10, b: 24 };
+  const vals = f.map(x => blN(x.m));
+  const mx = Math.max(3, ...vals), step = mx > 6 ? 2 : 1, hi = Math.ceil(mx / step) * step;
+  const pw = W - P.l - P.r, slot = pw / f.length;
+  const cx = i => P.l + slot * (i + 0.5);
+  const y = v => P.t + (H - P.t - P.b) * (1 - v / hi), y0 = y(0);
+  let g = "";
+  for (let v = 0; v <= hi; v += step) g += `<line class="g" x1="${P.l}" x2="${W - P.r}" y1="${y(v)}" y2="${y(v)}"/><text class="ax" x="${P.l - 6}" y="${y(v) + 3.5}" text-anchor="end">${v}</text>`;
+  // date labels: first, last and up to two games in between
+  const nLab = Math.min(f.length, 4, Math.max(2, Math.floor(pw / 80)));
+  const idx = [...new Set(Array.from({ length: nLab }, (_, k) => Math.round((f.length - 1) * k / Math.max(1, nLab - 1))))];
+  const labs = []; idx.forEach(i => { const t = shortDate(f[i].m.date); if (!labs.some(l => l.t === t)) labs.push({ i, t }); });
+  labs.forEach((l, k) => { const a = labs.length === 1 ? "middle" : k === 0 ? "start" : k === labs.length - 1 ? "end" : "middle";
+    const tx = a === "start" ? Math.max(P.l, cx(l.i) - slot / 2) : a === "end" ? Math.min(W - P.r, cx(l.i) + slot / 2) : cx(l.i);
+    g += `<text class="ax" x="${tx.toFixed(1)}" y="${H - 6}" text-anchor="${a}">${esc(l.t)}</text>`; });
+  const bw = Math.max(3, Math.min(18, slot - 2)), r = Math.min(4, bw / 2);
+  const bars = vals.map((v, i) => {
+    const x0 = cx(i) - bw / 2;
+    if (!v) return `<rect class="bar0" x="${(cx(i) - Math.min(bw, 8) / 2).toFixed(1)}" y="${(y0 - 2).toFixed(1)}" width="${Math.min(bw, 8).toFixed(1)}" height="2" rx="1"/>`;
+    const top = y(v);
+    return `<path class="bar${i === vals.length - 1 ? " last" : ""}" d="M${x0.toFixed(1)},${y0.toFixed(1)} V${(top + r).toFixed(1)} Q${x0.toFixed(1)},${top.toFixed(1)} ${(x0 + r).toFixed(1)},${top.toFixed(1)} H${(x0 + bw - r).toFixed(1)} Q${(x0 + bw).toFixed(1)},${top.toFixed(1)} ${(x0 + bw).toFixed(1)},${(top + r).toFixed(1)} V${y0.toFixed(1)} Z"/>`;
+  }).join("");
+  let roll = "";
+  if (f.length >= 3) {
+    const d = "M" + vals.map((v, i) => `${cx(i).toFixed(1)},${y(avg(vals.slice(Math.max(0, i - 4), i + 1))).toFixed(1)}`).join(" L");
+    roll = `<path class="halo" d="${d}"/><path class="s3-line" d="${d}"/>`;
+  }
+  const hits = f.map((p, i) => `<rect class="hit" data-bl-i="${i}" tabindex="0" role="button" aria-label="${esc(`${shortDate(p.m.date)}, ${p.m.outcome || "game"} vs ${oppName(p.m)}, ${plural(vals[i], "blunder")}`)}" x="${(cx(i) - slot / 2).toFixed(1)}" y="${P.t}" width="${slot.toFixed(1)}" height="${(y0 - P.t + 6).toFixed(1)}"/>`).join("");
+  S.blPts = f.map((p, i) => ({ p, cx: cx(i), cy: vals[i] ? y(vals[i]) : y0 - 2, W }));
+  el.innerHTML = `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" role="img" aria-label="Number of blunders you made in each game, oldest to newest">${g}${bars}${roll}${hits}</svg>`;
+}
+function showBlTip(i) {
+  const tip = $("#blTip"), pt = S.blPts[i]; if (!tip || !pt) return;
+  const m = pt.p.m, c = m.counts?.[m.side] || {};
+  tip.innerHTML = `<div class="tt-h">${esc(shortDate(m.date))} · ${m.outcome ? cap(m.outcome) : "Game"} vs ${esc(oppName(m))}</div>
+    <div class="tt-r"><i class="lg-bar"></i>Blunders <b>${c.blunder || 0}</b></div>
+    <div class="tt-r note">Mistakes ${c.mistake || 0} · Inaccuracies ${c.inaccuracy || 0} · Accuracy ${Math.round(m.acc[m.side])}%</div>
+    <button class="btn sm primary" data-open="${esc(pt.p.id)}">Open game ›</button>`;
+  tip.hidden = false;
+  const tw = tip.offsetWidth, th = tip.offsetHeight;
+  let left = pt.cx - tw / 2; left = Math.max(4, Math.min(left, pt.W - tw - 4));
+  let top = pt.cy - th - 12; if (top < 0) top = pt.cy + 14;
+  const plot = $("#blPlot");
+  tip.style.left = (left + plot.offsetLeft) + "px"; tip.style.top = (top + plot.offsetTop) + "px";
 }
 function drawAccPlot(f) {
   const el = $("#accPlot"); if (!el) return;
@@ -385,13 +464,16 @@ document.addEventListener("click", e => {
   const fb = e.target.closest("[data-accf]");
   if (fb) { S.accv[fb.dataset.accf] = fb.dataset.v; LS("crl-accview", JSON.stringify(S.accv)); renderAccSection(); return; }
   const hit = e.target.closest("[data-acc-i]");
-  if (hit) { showAccTip(+hit.getAttribute("data-acc-i")); return; }
-  const tip = $("#accTip");
-  if (tip && !tip.hidden && !e.target.closest("#accTip")) tip.hidden = true;
+  if (hit) { const bt = $("#blTip"); if (bt) bt.hidden = true; showAccTip(+hit.getAttribute("data-acc-i")); return; }
+  const bh = e.target.closest("[data-bl-i]");
+  if (bh) { const at = $("#accTip"); if (at) at.hidden = true; showBlTip(+bh.getAttribute("data-bl-i")); return; }
+  ["#accTip", "#blTip"].forEach(sel => { const tip = $(sel); if (tip && !tip.hidden && !e.target.closest(sel)) tip.hidden = true; });
 });
 document.addEventListener("keydown", e => {
   const hit = e.target.closest && e.target.closest("[data-acc-i]");
   if (hit && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); showAccTip(+hit.getAttribute("data-acc-i")); }
+  const bh = e.target.closest && e.target.closest("[data-bl-i]");
+  if (bh && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); showBlTip(+bh.getAttribute("data-bl-i")); }
 });
 let accResizeT = null;
 window.addEventListener("resize", () => { clearTimeout(accResizeT); accResizeT = setTimeout(() => { if (S.tab === "Insights" && !$("#tabInsights").hidden) renderAccSection(); }, 150); });
@@ -1051,7 +1133,9 @@ function buildReport(g) {
   else if (res === "loss") sum.push(peak >= 70 ? `You had the advantage at one point (up to ${peak}%) but couldn't hold on.` : aheadLate ? "You were ahead late in the game but it slipped away." : "Your opponent kept the upper hand to the end.");
   else if (res === "draw") sum.push(peak >= 70 ? `It ended in a draw, though you had real winning chances (up to ${peak}%).` : "It ended in a draw.");
   const myAcc = Math.round(meta.acc[side]), opAcc = Math.round(meta.acc[opp]);
-  sum.push(`Your accuracy was ${myAcc}% (opponent ${opAcc}%), with ${errs.length ? `${errs.length} serious mistake${errs.length > 1 ? "s" : ""}` : "no serious mistakes"}.${meta.ccAcc ? ` chess.com's Game Review scored you ${Math.round(meta.ccAcc[side])}%.` : ""}`);
+  const nB = errs.filter(m => m.cls === "blunder").length, nM = errs.length - nB;
+  const errTxt = !errs.length ? "no blunders or mistakes" : [nB ? `${nB} blunder${nB > 1 ? "s" : ""}` : "no blunders", nM ? `${nM} mistake${nM > 1 ? "s" : ""}` : ""].filter(Boolean).join(" and ");
+  sum.push(`Your accuracy was ${myAcc}% (opponent ${opAcc}%), with ${errTxt}.${meta.ccAcc ? ` chess.com's Game Review scored you ${Math.round(meta.ccAcc[side])}%.` : ""}`);
   // time
   const fastErrs = errs.filter(m => m.spent != null && m.spent <= 3).length;
   const lowClock = errs.filter(m => (m.tags || []).some(t => t.startsWith("played in time trouble"))).length;
@@ -1086,7 +1170,7 @@ function buildReport(g) {
 function renderReport(el, g) {
   const meta = g.meta, rep = buildReport(g);
   const resTxt = meta.outcome === "win" ? "W" : meta.outcome === "loss" ? "L" : meta.outcome === "draw" ? "D" : "–";
-  const head = `<div class="mhead"><span class="res ${meta.outcome || ""}" style="width:40px;height:40px">${resTxt}</span><div class="h"><h2 style="font-family:var(--body)">Game report</h2><span>${[meta.outcome ? cap(meta.outcome) : "", meta.side ? `${Math.round(meta.acc[meta.side])}% accuracy${meta.ccAcc ? ` (chess.com ${Math.round(meta.ccAcc[meta.side])}%)` : ""}` : "", `${Math.ceil(g.data.moves.length / 2)} moves`].filter(Boolean).join(" · ")}</span></div></div>`;
+  const head = `<div class="mhead"><span class="res ${meta.outcome || ""}" style="width:40px;height:40px">${resTxt}</span><div class="h"><h2 style="font-family:var(--body)">Game report</h2><span>${[meta.outcome ? cap(meta.outcome) : "", meta.side ? `${Math.round(meta.acc[meta.side])}% accuracy${meta.ccAcc ? ` (chess.com ${Math.round(meta.ccAcc[meta.side])}%)` : ""}` : "", meta.side && meta.counts ? (meta.counts[meta.side].blunder ? `${meta.counts[meta.side].blunder} blunder${meta.counts[meta.side].blunder > 1 ? "s" : ""}` : "no blunders") : "", `${Math.ceil(g.data.moves.length / 2)} moves`].filter(Boolean).join(" · ")}</span></div></div>`;
   if (!rep) {
     el.innerHTML = head + `<p class="note">Reports are written for games where you played one of the sides. Step through the moves with the arrows below.</p>`;
     return;
@@ -1657,7 +1741,7 @@ window.addEventListener("popstate", ev => {
 
 
 // ---------- install + updates ----------
-const APP_VERSION = 9;
+const APP_VERSION = 10;
 let swReg = null;
 async function checkForUpdate(manual) {
   try {

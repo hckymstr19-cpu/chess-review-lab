@@ -18,7 +18,7 @@
 /* Layout: native-feeling phone app. Green app bar on top; the library has three tabs (Games, Insights, Settings) on a bottom tab bar;
    the game screen leads with the board between two player bars, a swipeable move strip, then the move card; playback docks to the bottom. */
 :root{
- --s1:#3d7d2b; --s2:#2a6fd6;
+ --s1:#3d7d2b;--s3:#ca3a2f; --s2:#2a6fd6;
  --bg:#f2f4ee; --surface:#ffffff; --sunk:#eaede4; --fg:#1b221a; --muted:#5f6a5a; --faint:#8a9485; --line:#e0e4da;
  --appbar:#2c4423; --appbar-fg:#f3f7ee; --appbar-muted:#b7c8aa;
  --accent:#4d6a3a; --accent-soft:#e3ecd9; --accent-fg:#ffffff;
@@ -33,7 +33,7 @@
  color-scheme:light;
 }
 @media (prefers-color-scheme:dark){:root{
- --s1:#78ad55; --s2:#5f93ea;
+ --s1:#78ad55;--s3:#ec6d61; --s2:#5f93ea;
  --bg:#111610; --surface:#1a2018; --sunk:#232a21; --fg:#e8ece3; --muted:#a3ad9c; --faint:#77816f; --line:#2c3429;
  --appbar:#16210f; --appbar-fg:#e9f0e2; --appbar-muted:#8fa283;
  --accent:#9cc27c; --accent-soft:#25331d; --accent-fg:#13200c;
@@ -168,6 +168,14 @@ button.row:active{background:var(--sunk)}
 .accplot .s1-dot.last{opacity:1}
 .accplot .s2-dot{fill:var(--s2);stroke:var(--surface);stroke-width:2}
 .accplot .hit{fill:transparent;cursor:pointer}
+.accplot .bar{fill:var(--s3);opacity:.5}
+.accplot .bar.last{opacity:.7}
+.accplot .bar0{fill:var(--s3);opacity:.7}
+.accplot .halo{fill:none;stroke:var(--surface);stroke-width:5;stroke-linejoin:round;stroke-linecap:round}
+.accplot .s3-line{fill:none;stroke:var(--s3);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.cht{font-size:15px;font-weight:700;margin:0}
+.lg-bar{display:inline-block;width:8px;height:11px;border-radius:2px 2px 0 0;background:var(--s3);opacity:.6}
+.lg-line.s3{background:var(--s3)}
 .accplot .hit:focus{outline:none}
 .accplot .hit:focus-visible{stroke:var(--fg);stroke-width:2}
 .acctip{position:absolute;z-index:3;background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:0 6px 24px rgba(0,0,0,.18);padding:10px 12px;display:grid;gap:6px;font-size:13px;min-width:170px;max-width:240px}
@@ -408,7 +416,7 @@ textarea{width:100%;min-height:120px;border:1px solid var(--line);border-radius:
   </div>
   <div class="stack"><div class="sh">App</div>
    <div class="card">
-    <div class="set"><div class="kv"><span>Version</span><b id="appVer">9</b></div><button id="checkUpd" class="btn">Check for updates</button></div>
+    <div class="set"><div class="kv"><span>Version</span><b id="appVer">10</b></div><button id="checkUpd" class="btn">Check for updates</button></div>
     <div class="set"><p class="note">Engine: Stockfish 19 running on your phone. Analysis works offline.</p></div>
    </div>
   </div>
