@@ -195,6 +195,15 @@ function renderLibrary() {
 }
 
 // ---------- insights ----------
+// practice links go to chess.com Puzzles (signed in to your own account); themed practice is under Custom Puzzles there
+const CC_PUZZLES = "https://www.chess.com/puzzles";
+const CC_THEME = { hangingPiece: "Hanging Piece", defensiveMove: "Defense", fork: "Fork", mateIn2: "Mate in 2" };
+function practiceLink(theme) {
+  if (!theme) return "";
+  const t = CC_THEME[theme];
+  const how = t ? `Open Custom Puzzles and pick a theme like “${t}”.` : "Rated puzzles mix every kind of tactic, which is the right practice here.";
+  return `<a href="${CC_PUZZLES}" target="_blank" rel="noopener">Practice on chess.com ↗</a><span class="note">${how}</span>`;
+}
 const PRACTICE = {
   "ignored the threat": ["Before every move, ask what your opponent's last move threatens.", "defensiveMove", "Defensive moves"],
   "failed to punish the opponent's error": ["When your opponent slips, slow down and look for checks, captures and attacks first.", "advantage", "Winning advantage"],
@@ -249,7 +258,7 @@ function renderInsights() {
    <div class="stack"><div class="sh">What to work on</div><div class="card">
     ${top.length ? top.map(([k, v]) => { const pr = PRACTICE[k] || ["Step through these moments in your games to see the pattern.", null, null];
       return `<div class="weak"><div class="wt"><b>${esc(cap(k))}</b><span>${v}×</span></div><div class="track"><i style="width:${(v / mx) * 100}%"></i></div>
-        <p>${esc(pr[0])}</p>${pr[1] ? `<a href="https://lichess.org/training/${pr[1]}" target="_blank" rel="noopener">Practice: ${esc(pr[2])} puzzles ↗</a>` : ""}</div>`; }).join("")
+        <p>${esc(pr[0])}</p>${practiceLink(pr[1])}</div>`; }).join("")
       : `<div class="weak"><p>No mistakes flagged yet. Nice.</p></div>`}
    </div></div>
    <div class="stack"><div class="sh">Where mistakes happen</div><div class="card bars">
@@ -1085,7 +1094,7 @@ function renderReport(el, g) {
   el.innerHTML = head + `
     <div class="rep-sum">${rep.summary.map(s => `<p>${esc(s)}</p>`).join("")}</div>
     ${rep.keys.length ? `<div class="rsec"><div class="whyh">Key mistakes</div><div class="rkeys">${rep.keys.map(k => `<button class="rkey" data-ply-jump="${k.ply}"><span class="glyph ${k.cls}">${GLYPH[k.cls]}</span><span class="rk"><b>${esc(k.label)}</b><span>${esc(k.text)}</span></span><svg class="i" viewBox="0 0 24 24" style="width:18px;height:18px;color:var(--faint)"><path d="M9 5l7 7-7 7"/></svg></button>`).join("")}</div></div>` : ""}
-    ${rep.focus.length ? `<div class="rsec"><div class="whyh">Where to focus</div>${rep.focus.map(f => `<div class="rfocus"><b>${esc(f.title)}${f.n > 1 ? ` <span class="note">· ${f.n} times this game</span>` : ""}</b><p>${esc(f.tip)}</p>${f.theme ? `<a href="https://lichess.org/training/${f.theme}" target="_blank" rel="noopener">Practice: ${esc(f.label)} puzzles ↗</a>` : ""}</div>`).join("")}${rep.phaseNote ? `<p class="note">${esc(rep.phaseNote)}</p>` : ""}</div>` : ""}
+    ${rep.focus.length ? `<div class="rsec"><div class="whyh">Where to focus</div>${rep.focus.map(f => `<div class="rfocus"><b>${esc(f.title)}${f.n > 1 ? ` <span class="note">· ${f.n} times this game</span>` : ""}</b><p>${esc(f.tip)}</p>${practiceLink(f.theme)}</div>`).join("")}${rep.phaseNote ? `<p class="note">${esc(rep.phaseNote)}</p>` : ""}</div>` : ""}
     <div class="rsec"><div class="whyh">What went well</div><ul class="whyl good">${rep.well.map(t => `<li>${esc(t)}</li>`).join("")}</ul></div>
     ${rep.keys.length ? `<button class="btn primary" data-act="startreview">Review your mistakes</button>` : ""}`;
 }
@@ -1648,7 +1657,7 @@ window.addEventListener("popstate", ev => {
 
 
 // ---------- install + updates ----------
-const APP_VERSION = 8;
+const APP_VERSION = 9;
 let swReg = null;
 async function checkForUpdate(manual) {
   try {
