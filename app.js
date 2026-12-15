@@ -196,27 +196,36 @@ function renderLibrary() {
 
 // ---------- insights ----------
 // practice links go to chess.com Puzzles (signed in to your own account); themed practice is under Custom Puzzles there
-const CC_PUZZLES = "https://www.chess.com/puzzles";
-const CC_THEME = { hangingPiece: "Hanging Piece", defensiveMove: "Defense", fork: "Fork", mateIn2: "Mate in 2" };
+const CC_PUZZLES = "https://www.chess.com/puzzles/learning";
+// theme names exactly as chess.com's Custom Puzzles lists them (checked Dec 2026, after its Sept 2026 theme update)
+const CC_THEME = {
+  hangingPiece: { pick: ["Hanging Piece"] },
+  fork: { pick: ["Fork"] },
+  tactics: { pick: ["Fork", "Pin", "Skewer", "Discovery"] },
+  punish: { pick: ["Hanging Piece", "Trapped Piece"] },
+  threats: { pick: ["Fork", "Pin", "Skewer", "Discovery"], pre: "chess.com has no defense theme, so drill the attacks your opponent uses against you." },
+  kingSafety: { pick: ["Back Rank Mate", "Mating Net"] },
+  mate: { pick: ["Mate in 1", "Mate in 2"] },
+};
+const quoteList = xs => { const q = xs.map(x => `“${x}”`); return q.length < 2 ? q[0] : `${q.slice(0, -1).join(", ")} and ${q[q.length - 1]}`; };
 function practiceLink(theme) {
-  if (!theme) return "";
-  const t = CC_THEME[theme];
-  const how = t ? `Open Custom Puzzles and pick a theme like “${t}”.` : "Rated puzzles mix every kind of tactic, which is the right practice here.";
+  const t = theme && CC_THEME[theme]; if (!t) return "";
+  const how = `${t.pre ? t.pre + " " : ""}In Custom Puzzles, select ${quoteList(t.pick)}.`;
   return `<a href="${CC_PUZZLES}" target="_blank" rel="noopener">Practice on chess.com ↗</a><span class="note">${how}</span>`;
 }
 const PRACTICE = {
-  "ignored the threat": ["Before every move, ask what your opponent's last move threatens.", "defensiveMove", "Defensive moves"],
-  "failed to punish the opponent's error": ["When your opponent slips, slow down and look for checks, captures and attacks first.", "advantage", "Winning advantage"],
-  "missed a tactic": ["Scan checks, captures and attacks for both sides before settling on a quiet move.", "short", "Short tactics"],
+  "ignored the threat": ["Before every move, ask what your opponent's last move threatens.", "threats", "Threats"],
+  "failed to punish the opponent's error": ["When your opponent slips, slow down and look for checks, captures and attacks first.", "punish", "Punishing mistakes"],
+  "missed a tactic": ["Scan checks, captures and attacks for both sides before settling on a quiet move.", "tactics", "Tactics"],
   "missed a capture": ["Look at every capture on the board before you move.", "hangingPiece", "Hanging pieces"],
-  "exposes the king": ["Keep your king sheltered. Count your opponent's possible checks before opening lines near it.", "defensiveMove", "Defensive moves"],
+  "exposes the king": ["Keep your king sheltered. Count your opponent's possible checks before opening lines near it.", "kingSafety", "King safety"],
   "loses material to the reply": ["Before you let go of a piece, check that it's safe and that nothing else is left hanging.", "hangingPiece", "Hanging pieces"],
   "hangs the piece it moved": ["Before you let go of a piece, check that its new square is defended.", "hangingPiece", "Hanging pieces"],
   "leaves a piece undefended": ["When a piece moves, check what it was protecting.", "hangingPiece", "Hanging pieces"],
   "walks into a fork": ["Watch for knight and queen moves that hit two of your pieces at once.", "fork", "Forks"],
   "missed a fork": ["Look for moves that attack two things at once, especially with knights.", "fork", "Forks"],
-  "allows forced mate": ["Look at every check your opponent has before you move.", "mateIn2", "Mate in 2"],
-  "missed forced mate": ["Look for checks first. Mating patterns are worth drilling.", "mateIn2", "Mate in 2"],
+  "allows forced mate": ["Look at every check your opponent has before you move.", "kingSafety", "King safety"],
+  "missed forced mate": ["Look for checks first. Mating patterns are worth drilling.", "mate", "Checkmates"],
   "time trouble": ["Spend less time early so you have enough for the critical moments.", null, null],
   "moved too fast": ["Take a few seconds on every move, especially right after your opponent's.", null, null],
 };
@@ -1050,11 +1059,11 @@ if (typeof module !== "undefined") module.exports = { explainMove };
 // ---------- game report: summary, key mistakes, where to focus, what went well ----------
 // Built on the device from the stored engine analysis and the move explainer; every statement comes from that data.
 const FOCUS = {
-  missed: { title: "Spotting tactics", tip: "Before every move, scan checks, captures and attacks for both sides. The winning move is often a capture or an attack on something undefended.", theme: "short", label: "Short tactics" },
+  missed: { title: "Spotting tactics", tip: "Before every move, scan checks, captures and attacks for both sides. The winning move is often a capture or an attack on something undefended.", theme: "tactics", label: "Tactics" },
   hung: { title: "Keeping your pieces safe", tip: "Before you let go of a piece, ask: can it be taken, and is anything else now left undefended?", theme: "hangingPiece", label: "Hanging pieces" },
-  threat: { title: "Seeing your opponent's threats", tip: "After every opponent move, ask what it attacks and what they want to do next, before thinking about your own plan.", theme: "defensiveMove", label: "Defensive moves" },
-  king: { title: "King safety", tip: "Keep pawns in front of your king and count your opponent's possible checks before opening lines near it.", theme: "defensiveMove", label: "Defensive moves" },
-  punish: { title: "Punishing your opponent's mistakes", tip: "When your opponent slips, slow down. Look for checks, captures and attacks first; that's when the winning moves are there.", theme: "advantage", label: "Winning advantage" },
+  threat: { title: "Seeing your opponent's threats", tip: "After every opponent move, ask what it attacks and what they want to do next, before thinking about your own plan.", theme: "threats", label: "Threats" },
+  king: { title: "King safety", tip: "Keep pawns in front of your king and count your opponent's possible checks before opening lines near it.", theme: "kingSafety", label: "King safety" },
+  punish: { title: "Punishing your opponent's mistakes", tip: "When your opponent slips, slow down. Look for checks, captures and attacks first; that's when the winning moves are there.", theme: "punish", label: "Punishing mistakes" },
   positional: { title: "Plans when there's no tactic", tip: "In quiet positions, find your worst-placed piece and improve it, and avoid pawn moves that create holes near your king.", theme: null, label: null },
   time: { title: "Using your clock", tip: "Several mistakes came on moves you played very fast. Take a few seconds on every move, especially right after your opponent's.", theme: null, label: null },
 };
@@ -1741,7 +1750,7 @@ window.addEventListener("popstate", ev => {
 
 
 // ---------- install + updates ----------
-const APP_VERSION = 10;
+const APP_VERSION = 11;
 let swReg = null;
 async function checkForUpdate(manual) {
   try {
