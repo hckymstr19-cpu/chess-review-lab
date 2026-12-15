@@ -181,6 +181,34 @@ button.row:active{background:var(--sunk)}
 .acctip{position:absolute;z-index:3;background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:0 6px 24px rgba(0,0,0,.18);padding:10px 12px;display:grid;gap:6px;font-size:13px;min-width:170px;max-width:240px}
 .acctip .tt-h{font-weight:700;font-size:13px}
 .acctip .btn{justify-self:start;margin-top:2px}
+.pzwrap{display:grid;gap:10px;max-width:520px;margin:0 auto;width:100%}
+.pzhero{padding:18px 16px;display:grid;gap:10px;justify-items:start}
+.pzhero p{font-size:14px;line-height:1.45}
+.pzbig{display:flex;align-items:baseline;gap:8px}
+.pzbig b{font-size:36px;font-weight:800;line-height:1;font-variant-numeric:tabular-nums}
+.pzbig b.sm{font-size:22px}
+.pzbig span{color:var(--muted);font-size:15px}
+.pzkinds{display:grid}
+.pzkinds div{display:grid;gap:2px;padding:12px 16px}
+.pzkinds div + div{border-top:1px solid var(--line)}
+.pzkinds b{font-size:14px}.pzkinds span{font-size:13px;color:var(--muted);line-height:1.4}
+.pzbar{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:36px}
+.pzprompt{padding:12px 14px;display:grid;gap:3px}
+.pzprompt{min-height:118px;align-content:start}
+.pzprompt > b{font-size:17px}.pzprompt > span{font-size:14px;line-height:1.4}
+.pzprompt .inrow{margin-top:6px}
+.pzprompt .from{font-size:12px;color:var(--faint)}
+.pzboard .sq{cursor:pointer}
+.pzboard .sq.sel::after{content:"";position:absolute;inset:0;background:var(--hl)}
+.pzboard .sq.goodhl::after{content:"";position:absolute;inset:0;background:color-mix(in srgb,var(--best) 45%,transparent)}
+.pzboard .sq.badhl::after{content:"";position:absolute;inset:0;background:color-mix(in srgb,var(--blunder) 45%,transparent)}
+.pzboard .sq.hintsq::before{content:"";position:absolute;inset:0;box-shadow:inset 0 0 0 4px var(--arrow-hint);z-index:2;pointer-events:none}
+.pzboard .dot{position:absolute;left:50%;top:50%;width:28%;height:28%;transform:translate(-50%,-50%);border-radius:50%;background:rgba(0,0,0,.24);z-index:2;pointer-events:none}
+.pzboard .dot.cap{width:84%;height:84%;background:none;border:5px solid rgba(0,0,0,.24)}
+.pzfb{padding:14px;display:grid;gap:10px}
+.pzfb p{font-size:14px;line-height:1.45}
+.pzres{display:flex;align-items:center;gap:10px;font-size:17px}
+.pzline{font:600 14px var(--mono)}
 .acctable summary{cursor:pointer;font-size:13px;color:var(--muted);min-height:30px;display:flex;align-items:center}
 .tblwrap{overflow-x:auto}
 .acctable table{border-collapse:collapse;width:100%;font-size:13px;font-variant-numeric:tabular-nums}
@@ -398,8 +426,11 @@ textarea{width:100%;min-height:120px;border:1px solid var(--line);border-radius:
   <div id="iosNote" class="banner" hidden><p><b>Install on your iPhone:</b> tap Share in Safari, then <b>Add to Home Screen</b>.</p><button id="iosClose" class="btn sm ghost">Got it</button></div>
   <p id="storeNote" class="banner" hidden>This browser isn't letting the app save data (private browsing?). Games you analyze will disappear when you close it.</p>
   <div id="ccStrip" class="stack"></div>
+  <div id="pzStrip" class="stack"></div>
   <div id="gameList" class="stack"></div>
  </section>
+ <!-- Puzzles -->
+ <section id="tabPuzzles" class="pane" hidden></section>
  <!-- Insights -->
  <section id="tabInsights" class="pane" hidden></section>
  <!-- Settings -->
@@ -416,7 +447,7 @@ textarea{width:100%;min-height:120px;border:1px solid var(--line);border-radius:
   </div>
   <div class="stack"><div class="sh">App</div>
    <div class="card">
-    <div class="set"><div class="kv"><span>Version</span><b id="appVer">11</b></div><button id="checkUpd" class="btn">Check for updates</button></div>
+    <div class="set"><div class="kv"><span>Version</span><b id="appVer">12</b></div><button id="checkUpd" class="btn">Check for updates</button></div>
     <div class="set"><p class="note">Engine: Stockfish 19 running on your phone. Analysis works offline.</p></div>
    </div>
   </div>
@@ -425,6 +456,7 @@ textarea{width:100%;min-height:120px;border:1px solid var(--line);border-radius:
 
 <nav id="tabbar" class="tabbar" aria-label="Sections">
  <button data-tab="Games" class="on"><svg class="i" viewBox="0 0 24 24"><path d="M4 4h7v7H4zM13 13h7v7h-7zM13 4h7v7h-7zM4 13h7v7H4z"/></svg>Games</button>
+ <button data-tab="Puzzles"><svg class="i" viewBox="0 0 24 24"><path d="M4 8h3.5a2.5 2.5 0 0 1 5 0H16v3.5a2.5 2.5 0 0 1 0 5V20H4z"/></svg>Puzzles<span id="pzBadge" class="badge" hidden></span></button>
  <button data-tab="Insights"><svg class="i" viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Insights</button>
  <button data-tab="Settings"><svg class="i" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>Settings</button>
 </nav>

@@ -72,6 +72,7 @@ const store = (() => {
 async function saveGame(id, rec) {
   S.data.set(id, rec.data); S.games.set(id, rec.meta);
   await store.putMany([["analyses", id, rec.data], ["games", id, rec.meta]]);
+  if (typeof pzSoon === "function") pzSoon();
 }
 async function loadData(id) {
   if (S.data.has(id)) return S.data.get(id);
@@ -137,9 +138,10 @@ const engine = new BrowserEngine();
 S.tab = "Games";
 function setTab(t) {
   S.tab = t;
-  ["Games", "Insights", "Settings"].forEach(x => { $("#tab" + x).hidden = x !== t; });
+  ["Games", "Puzzles", "Insights", "Settings"].forEach(x => { $("#tab" + x).hidden = x !== t; });
   document.querySelectorAll("#tabbar button").forEach(b => b.classList.toggle("on", b.dataset.tab === t));
   if (t === "Insights") renderInsights();
+  if (t === "Puzzles") renderPuzzles();
   if (t === "Settings") { renderCC(); renderCount(); }
   window.scrollTo(0, 0);
 }
@@ -1374,7 +1376,8 @@ async function exportGames() {
     const [metas, datas] = await Promise.all([store.all("games"), store.all("analyses")]);
     const games = [...metas.entries()].filter(([id]) => datas.has(id)).map(([id, meta]) => ({ id, meta, data: datas.get(id) }));
     if (!games.length) { toast("No games to back up yet."); return; }
-    const body = JSON.stringify({ app: "chess-review-lab", version: 1, exportedAt: new Date().toISOString(), games });
+    let puzzles = null; try { await pzLoad(); puzzles = S.pz.prog; } catch (e) {}
+    const body = JSON.stringify({ app: "chess-review-lab", version: 1, exportedAt: new Date().toISOString(), games, puzzles });
     const name = `chess-review-lab-backup-${new Date().toISOString().slice(0, 10)}.json`;
     const file = new File([body], name, { type: "application/json" });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
@@ -1411,6 +1414,12 @@ async function importBundle(obj, { overwrite = true } = {}) {
     S.games.set(g.id, g.meta); S.data.set(g.id, g.data); n++;
   }
   if (entries.length) await store.putMany(entries);
+  if (obj.puzzles && obj.puzzles.items && typeof pzLoad === "function") {
+    await pzLoad();
+    Object.entries(obj.puzzles.items).forEach(([k, v]) => { if (v && !S.pz.prog.items[k]) S.pz.prog.items[k] = v; });
+    await pzSaveProg();
+  }
+  if (n && typeof pzSoon === "function") pzSoon();
   return n;
 }
 async function importFile(file) {
@@ -1750,7 +1759,7 @@ window.addEventListener("popstate", ev => {
 
 
 // ---------- install + updates ----------
-const APP_VERSION = 11;
+const APP_VERSION = 12;
 let swReg = null;
 async function checkForUpdate(manual) {
   try {
@@ -1789,6 +1798,385 @@ if ("serviceWorker" in navigator && location.protocol !== "file:") {
 
 
 
+// ---------- puzzles from your own games, with spaced review ----------
+// Every mistake or blunder you made becomes a "find the best move" puzzle ("punish the mistake" when your opponent had just
+// slipped). Every blunder of yours with a forcing reply (a capture or check) also becomes a "spot the danger" puzzle, where you
+// play your opponent's punishing move. A second engine re-checks each position with MultiPV 2 and keeps it only when one move is
+// clearly best: at least PZ_GAP win-percentage points ahead of the next best, so there's exactly one right answer.
+const PZ_V = 2, PZ_DEPTH = 14, PZ_GAP = 10, PZ_NEW_PER_DAY = 10, DAY = 86400000;
+const PZ_INT = [0, 3, 7, 16, 35]; // days to the next review after a first-try solve, by box; solving at box 4 = mastered
+const pzEngine = new BrowserEngine();
+BrowserEngine.prototype.multi = function (fen, depth, n) {
+  const run = async () => {
+    await this.start();
+    return new Promise(res => {
+      const lines = [];
+      const f = l => {
+        if (l.startsWith("info ") && l.includes(" pv ") && / multipv \d+/.test(l) && !/ (lower|upper)bound/.test(l)) {
+          const k = +l.match(/ multipv (\d+)/)[1] - 1, m = l.match(/score (cp|mate) (-?\d+)/), pv = l.split(" pv ")[1].trim().split(/\s+/);
+          if (m) lines[k] = m[1] === "cp" ? { cp: +m[2], mate: null, pv } : { cp: null, mate: +m[2], pv };
+        } else if (l.startsWith("bestmove")) { this.off(f); this.send("setoption name MultiPV value 1"); res(lines.filter(Boolean)); }
+      };
+      this.ls.push(f); this.send("setoption name MultiPV value " + n); this.send("position fen " + fen); this.send("go depth " + depth);
+    });
+  };
+  const p = this.q.then(run, run); this.q = p.catch(() => {}); return p;
+};
+S.pz = { idx: null, prog: null, busy: false, again: false, left: 0, run: null };
+const pzSleep = ms => new Promise(r => setTimeout(r, ms));
+const dayStart = (t = Date.now()) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
+const localDay = (t = Date.now()) => { const d = new Date(t); return `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`; };
+async function pzLoad() {
+  if (S.pz.idx) return;
+  let idx = null, prog = null;
+  try { [idx, prog] = await Promise.all([store.get("kv", "pzIndex"), store.get("kv", "pzProgress")]); } catch (e) {}
+  if (S.pz.idx) return;
+  S.pz.idx = idx && idx.v === PZ_V ? idx : { v: PZ_V, games: {} };
+  S.pz.prog = prog && prog.items ? prog : { items: {}, newDay: "", newCount: 0 };
+}
+const pzSaveIdx = () => store.put("kv", "pzIndex", S.pz.idx).catch(() => {});
+const pzSaveProg = () => store.put("kv", "pzProgress", S.pz.prog).catch(() => {});
+function fenAfterUci(fen, uci) { const ch = new Chess(fen); return uciMove(ch, uci) ? ch.fen() : null; }
+function pzCandidates(gid, meta, data) {
+  const side = meta.side, ms = data.moves, out = [];
+  if (!side) return out;
+  ms.forEach((m, i) => {
+    if (m.color !== side || !m.cls || m.cls === "inaccuracy" || !m.bestUci || m.isBest) return;
+    const prev = ms[i - 1];
+    const punish = !!(prev && prev.color !== side && prev.cls && prev.cls !== "inaccuracy");
+    out.push({ id: `${gid}:${m.ply}:find`, gid, ply: m.ply, kind: punish ? "punish" : "find", fen: m.fen, ans: m.bestUci });
+    if (m.cls === "blunder" && m.refutUci && m.refutUci[0]) {
+      const fen = ms[i + 1] ? ms[i + 1].fen : fenAfterUci(m.fen, m.uci);
+      if (fen) out.push({ id: `${gid}:${m.ply}:danger`, gid, ply: m.ply, kind: "danger", fen, ans: m.refutUci[0] });
+    }
+  });
+  return out;
+}
+// Keep a position only when there's a clear answer: the engine's top one or two moves (within PZ_SAME points of each other)
+// must be at least PZ_GAP win-percentage points better than everything else, and the stored best move must be one of them.
+const PZ_SAME = 3;
+async function pzVet(c) {
+  const ch = new Chess(c.fen);
+  if (ch.game_over() || ch.moves().length < 3) return null;
+  const lines = (await pzEngine.multi(c.fen, PZ_DEPTH, 3)).filter(l => l.pv && l.pv[0]);
+  if (lines.length < 2) return null;
+  const w = lines.map(l => winPct(scoreCp(l))), top = w[0];
+  const good = lines.filter((l, i) => w[i] >= top - PZ_SAME);
+  if (good.length > 2) return null; // three or more moves are about equally good: no single answer
+  const rest = w.slice(good.length);
+  if (!rest.length || top - rest[0] < PZ_GAP) return null;
+  if (top < (c.kind === "find" ? 40 : 65)) return null;
+  const mine = good.find(l => l.pv[0] === c.ans); if (!mine) return null; // engine disagrees with the stored best move
+  if (c.kind === "danger") {
+    const mv = new Chess(c.fen).move({ from: c.ans.slice(0, 2), to: c.ans.slice(2, 4), promotion: c.ans[4] || "q" });
+    if (!mv || !(mv.captured || /[+#]/.test(mv.san))) return null;
+  }
+  const alts = good.filter(l => l !== mine).map(l => ({ u: l.pv[0], line: l.pv.slice(0, 6) }));
+  return { ...c, line: mine.pv.slice(0, 6), alts, win: Math.round(top), gap: Math.round(top - rest[0]) };
+}
+let pzT = null;
+function pzSoon() { clearTimeout(pzT); pzT = setTimeout(() => pzRefresh(), 1500); }
+async function pzRefresh() {
+  if (S.pz.busy) { S.pz.again = true; return; }
+  S.pz.busy = true;
+  try {
+    await pzLoad();
+    try { await pzEngine.start(); } catch (e) { return; } // no engine (yet): try again next time, don't mark games as done
+    do {
+      S.pz.again = false;
+      const todo = [...S.games.entries()].filter(([id, m]) => m.side && !S.pz.idx.games[id])
+        .sort((a, b) => String(b[1].date || "").localeCompare(String(a[1].date || "")));
+      S.pz.left = todo.length; pzUpdateBadges();
+      for (const [id, meta] of todo) {
+        let data; try { data = await loadData(id); } catch (e) { S.pz.idx.games[id] = []; S.pz.left--; continue; }
+        const out = [];
+        for (const c of pzCandidates(id, meta, data)) { const v = await pzVet(c); if (v) out.push(v); }
+        S.pz.idx.games[id] = out; S.pz.left--; await pzSaveIdx(); pzUpdateBadges();
+      }
+    } while (S.pz.again);
+  } catch (e) { /* engine trouble: unfinished games are retried on the next refresh */ }
+  finally { S.pz.busy = false; S.pz.left = 0; pzUpdateBadges(); }
+}
+function pzAll() {
+  const out = [];
+  Object.entries(S.pz.idx ? S.pz.idx.games : {}).forEach(([gid, list]) => { if (S.games.has(gid)) list.forEach(p => out.push(p)); });
+  return out;
+}
+const pzByNewest = (a, b) => { const ga = S.games.get(a.gid), gb = S.games.get(b.gid);
+  return String(gb.date || "").localeCompare(String(ga.date || "")) || String(gb.createdAt || "").localeCompare(String(ga.createdAt || "")) || a.ply - b.ply; };
+function pzReady() {
+  if (!S.pz.idx) return [];
+  const P = S.pz.prog, now = Date.now(), all = pzAll();
+  const reviews = all.filter(p => { const s = P.items[p.id]; return s && !s.mastered && s.due <= now; }).sort((a, b) => P.items[a.id].due - P.items[b.id].due);
+  const usedNew = P.newDay === localDay() ? P.newCount : 0;
+  const fresh = all.filter(p => !P.items[p.id]).sort(pzByNewest).slice(0, Math.max(0, PZ_NEW_PER_DAY - usedNew));
+  return [...reviews, ...fresh];
+}
+function pzStats() {
+  const P = S.pz.prog, all = pzAll();
+  let learning = 0, mastered = 0, seen = 0, right = 0, unseen = 0, nextDue = null;
+  all.forEach(p => { const s = P.items[p.id];
+    if (!s) { unseen++; return; }
+    seen += s.seen; right += s.right;
+    if (s.mastered) mastered++; else { learning++; if (nextDue == null || s.due < nextDue) nextDue = s.due; } });
+  return { total: all.length, learning, mastered, unseen, seen, right, nextDue };
+}
+function pzRecord(p, result) { // "right" (first try, no help), "hint" (solved after a hint) or "wrong"
+  const P = S.pz.prog; let s = P.items[p.id];
+  if (!s) { s = P.items[p.id] = { box: 0, seen: 0, right: 0 }; const t = localDay(); if (P.newDay !== t) { P.newDay = t; P.newCount = 0; } P.newCount++; }
+  s.seen++; s.last = Date.now(); s.lastResult = result;
+  if (result === "right") {
+    s.right++; s.box++;
+    if (s.box >= PZ_INT.length) { s.mastered = true; s.due = null; } else s.due = dayStart() + PZ_INT[s.box] * DAY;
+  } else { if (result === "wrong") s.box = 0; s.due = dayStart() + DAY; }
+  pzSaveProg();
+  return s;
+}
+function whenTxt(t) {
+  const d = Math.round((dayStart(t) - dayStart()) / DAY);
+  return d <= 0 ? "later today" : d === 1 ? "tomorrow" : d < 7 ? `in ${d} days` : `on ${shortDate(new Date(t).toISOString().slice(0, 10))}`;
+}
+function pzUpdateBadges() {
+  const n = S.pz.idx ? pzReady().length : 0;
+  const b = $("#pzBadge"); if (b) { b.textContent = n > 99 ? "99+" : String(n); b.hidden = !n; }
+  const st = $("#pzStrip");
+  if (st) st.innerHTML = n ? `<div class="card sync"><span class="dot" style="background:var(--accent)"></span><div class="t"><b>${n} puzzle${n > 1 ? "s" : ""} ready</b><span>From mistakes in your own games</span></div><button class="btn sm primary" data-pz="go">Solve</button></div>` : "";
+  if (S.tab === "Puzzles" && !S.pz.run && $("#tabPuzzles") && !$("#tabPuzzles").hidden) renderPuzzles();
+}
+
+// ----- Puzzles tab: home -----
+function renderPuzzles() {
+  const el = $("#tabPuzzles"); if (!el) return;
+  if (S.pz.run) return renderPzRun();
+  if (!S.pz.idx) { el.innerHTML = `<h1>Puzzles</h1><p class="note">Loading…</p>`; pzLoad().then(() => { renderPuzzles(); pzRefresh(); }); return; }
+  const ready = pzReady(), st = pzStats();
+  const rate = st.seen ? Math.round(st.right / st.seen * 100) + "%" : "–";
+  const nextNew = st.unseen > 0 ? dayStart() + DAY : null;
+  const next = [st.nextDue, nextNew].filter(x => x != null).sort((a, b) => a - b)[0];
+  let hero;
+  if (ready.length) hero = `<div class="pzbig"><b>${ready.length}</b><span>puzzle${ready.length > 1 ? "s" : ""} ready</span></div>
+     <button class="btn primary" data-pz="start">Start</button>`;
+  else if (st.total) hero = `<div class="pzbig"><b class="sm">All caught up</b></div><p class="note">${next ? `More puzzles ${whenTxt(next)}.` : "You've mastered every puzzle so far. New games add more."}</p>
+     ${st.learning ? `<button class="btn" data-pz="extra">Extra practice</button>` : ""}`;
+  else hero = `<div class="pzbig"><b class="sm">${S.pz.busy ? "Finding puzzles…" : "No puzzles yet"}</b></div>
+     <p class="note">${S.pz.busy ? "Checking your games with the engine. This takes a few seconds per game." : "Puzzles come from mistakes and blunders in your analyzed games. Each new game you play adds more."}</p>`;
+  el.innerHTML = `<h1>Puzzles</h1>
+   <div class="card pzhero">${hero}
+    <p class="note">Every puzzle is a position from one of your games. Miss one and it comes back tomorrow; solve it and it comes back after 3, 7, 16 and 35 days. Solve it each time and it's mastered.</p>
+   </div>
+   ${st.total ? `<div class="card tiles">
+    <div class="tile"><b>${ready.length}</b><span>Ready now</span></div>
+    <div class="tile"><b>${st.learning}</b><span>Learning</span></div>
+    <div class="tile"><b>${st.mastered}</b><span>Mastered</span></div>
+    <div class="tile"><b>${rate}</b><span>Solved first try</span></div>
+   </div>` : ""}
+   ${S.pz.left ? `<p class="note" style="padding:0 4px">Finding puzzles in ${S.pz.left} more game${S.pz.left > 1 ? "s" : ""}…</p>` : ""}
+   <div class="stack"><div class="sh">Three kinds of puzzle</div><div class="card pzkinds">
+    <div><b>Find the best move</b><span>A position where you went wrong. Find what you should have played.</span></div>
+    <div><b>Punish the mistake</b><span>Your opponent just slipped and you didn't take advantage. Find the move that does.</span></div>
+    <div><b>Spot the danger</b><span>You just blundered. Play your opponent's strongest reply, so you learn to see it coming.</span></div>
+   </div></div>
+   <p class="note" style="padding:0 4px">Only positions with a clear answer become puzzles: one best move (occasionally two equally good ones), with every other move clearly worse. Up to ${PZ_NEW_PER_DAY} new puzzles a day, plus any reviews that are due.</p>`;
+}
+
+// ----- solving -----
+function pzStart(extra) {
+  let q;
+  if (extra) {
+    const P = S.pz.prog;
+    q = pzAll().filter(p => { const s = P.items[p.id]; return s && !s.mastered; }).sort(() => Math.random() - 0.5).slice(0, 5);
+  } else q = pzReady();
+  if (!q.length) { renderPuzzles(); return; }
+  S.pz.run = { q, i: 0, extra: !!extra, done: [] };
+  pzOpen();
+}
+async function pzOpen() {
+  const R = S.pz.run, p = R.q[R.i];
+  const meta = S.games.get(p.gid);
+  let data = null; try { data = await loadData(p.gid); } catch (e) {}
+  Object.assign(R, { p, meta, data, alt: null, fen: p.fen, shown: p.fen, last: null, sel: null, hinted: false, result: null, state: "solve", tries: 0, fb: "", lock: false, mark: null, tok: {} });
+  // in "find"/"punish" the previous move was your opponent's; in "danger" it was your blunder
+  const m = data && data.moves[p.ply - 1];
+  R.last = R.prevLast = p.kind === "danger" ? (m && m.uci) : (data && data.moves[p.ply - 2] ? data.moves[p.ply - 2].uci : null);
+  renderPzRun(); window.scrollTo(0, 0);
+}
+function pzPrompt(R) {
+  const p = R.p, meta = R.meta, data = R.data;
+  const turn = new Chess(p.fen).turn() === "w" ? "White" : "Black";
+  const m = data && data.moves[p.ply - 1], prev = data && data.moves[p.ply - 2];
+  const from = `${meta.outcome ? cap(meta.outcome) : "Game"} vs ${esc(oppName(meta))} · ${esc(shortDate(meta.date))} · move ${m ? m.no : "?"}`;
+  if (p.kind === "danger") return { t: "Spot the danger", s: `You just played ${esc(m ? m.san : "")}. Play your opponent's strongest reply (${turn} to move).`, from };
+  if (p.kind === "punish") return { t: "Punish the mistake", s: `Your opponent just played ${esc(prev ? prev.san : "")}, a mistake. Find the move that takes advantage (${turn} to move).`, from };
+  return { t: "Find the best move", s: `${turn} to move. You went wrong in this position in your game.`, from };
+}
+function pzBoardHtml(R) {
+  const flip = R.meta.side === "b";
+  const ch = new Chess(R.shown), bd = ch.board();
+  let targets = [];
+  if (R.sel) targets = new Chess(R.fen).moves({ square: R.sel, verbose: true }).map(m => [m.to, !!m.captured]);
+  const lastSq = R.last ? [R.last.slice(0, 2), R.last.slice(2, 4)] : [];
+  let h = '<div class="sqs">';
+  for (let row = 0; row < 8; row++) for (let col = 0; col < 8; col++) {
+    const f = flip ? 7 - col : col, r = flip ? row : 7 - row;
+    const name = "abcdefgh"[f] + (r + 1), pc = bd[7 - r][f];
+    const cls = [(f + r) % 2 === 1 ? "l" : "d"];
+    if (lastSq.includes(name)) cls.push(R.mark || "hl");
+    if (R.sel === name) cls.push("sel");
+    if (R.hinted && R.state === "solve" && name === R.p.ans.slice(0, 2)) cls.push("hintsq");
+    h += `<div class="sq ${cls.join(" ")}" data-sq="${name}">`;
+    if (col === 0) h += `<span class="co r">${r + 1}</span>`;
+    if (row === 7) h += `<span class="co f">${"abcdefgh"[f]}</span>`;
+    if (pc) h += `<span class="pc ${pc.color}${pc.type}"></span>`;
+    const t = targets.find(x => x[0] === name); if (t) h += `<span class="dot${t[1] ? " cap" : ""}"></span>`;
+    h += "</div>";
+  }
+  return h + "</div>";
+}
+function pzDraw() { const b = $("#pzBoard"); if (b && S.pz.run) { b.innerHTML = pzBoardHtml(S.pz.run); b.setAttribute("aria-label", "Puzzle position: " + S.pz.run.shown); } }
+function renderPzRun() {
+  const el = $("#tabPuzzles"), R = S.pz.run; if (!el || !R) return;
+  if (R.i >= R.q.length) return renderPzDone();
+  const pr = pzPrompt(R);
+  el.innerHTML = `<div class="pzwrap">
+    <div class="pzbar"><span class="note">${R.extra ? "Extra practice · " : ""}Puzzle ${R.i + 1} of ${R.q.length}</span><button class="btn sm ghost" data-pz="quit">Stop</button></div>
+    <div id="pzTop" class="card pzprompt" aria-live="polite"></div>
+    <div id="pzBoard" class="board pzboard" role="grid" aria-label="Puzzle board"></div>
+    <div id="pzFb" class="card pzfb" aria-live="polite"></div>
+   </div>`;
+  pzDraw(); pzRenderFb();
+}
+function pzTap(sq) {
+  const R = S.pz.run; if (!R || R.lock || R.state === "solved" || R.state === "shown") return;
+  if (R.state === "wrong") { R.state = "solve"; R.shown = R.fen; R.mark = null; R.last = R.prevLast; pzRenderFb(); }
+  const ch = new Chess(R.fen), pc = ch.get(sq);
+  if (R.sel) {
+    const mv = ch.moves({ square: R.sel, verbose: true }).find(m => m.to === sq);
+    if (mv) { pzTry(R.sel + sq + (mv.promotion ? "q" : "")); return; }
+  }
+  R.sel = pc && pc.color === ch.turn() && R.sel !== sq ? sq : null;
+  pzDraw();
+}
+async function pzTry(uci) {
+  const R = S.pz.run, p = R.p; R.sel = null;
+  const ch = new Chess(R.fen), mv = uciMove(ch, uci); if (!mv) return;
+  const alt = (p.alts || []).find(a => a.u.slice(0, 4) === uci.slice(0, 4));
+  if (uci.slice(0, 4) === p.ans.slice(0, 4) || alt) {
+    if (!R.result) { R.result = R.hinted ? "hint" : "right"; if (!R.extra) R.sched = pzRecord(p, R.result); }
+    R.state = "solved"; R.alt = alt || null; await pzPlayLine(R, "goodhl", alt ? alt.line : null);
+    return;
+  }
+  R.tries++;
+  if (!R.result) { R.result = "wrong"; if (!R.extra) R.sched = pzRecord(p, "wrong"); }
+  R.state = "wrong"; R.shown = ch.fen(); R.last = uci; R.mark = "badhl"; R.fb = ""; R.wrongSan = mv.san;
+  pzDraw(); pzRenderFb();
+  if (p.kind !== "danger") {
+    const tok = R.tok = {};
+    try {
+      const res = await pzEngine.analyse(ch.fen(), 11);
+      if (R.tok !== tok || S.pz.run !== R || !res.pv[0]) return;
+      const reply = ucisToSans(ch.fen(), [res.pv[0]], 1)[0];
+      if (reply) { R.fb = `After ${esc(mv.san)}, your opponent has ${esc(reply)}.`; pzRenderFb(); }
+    } catch (e) {}
+  }
+}
+// play the answer and the next few moves of the engine's line
+async function pzPlayLine(R, mark, useLine) {
+  R.lock = true; R.tok = {};
+  const tok = R.tok;
+  let fen = R.fen; const line = useLine || (R.p.line && R.p.line.length ? R.p.line : [R.p.ans]);
+  for (let k = 0; k < Math.min(line.length, 3); k++) {
+    if (k) { await pzSleep(700); if (S.pz.run !== R || R.tok !== tok) return; }
+    const nf = fenAfterUci(fen, line[k]); if (!nf) break;
+    fen = nf; R.shown = fen; R.last = line[k]; R.mark = k === 0 ? mark : null;
+    pzDraw(); if (k === 0) pzRenderFb();
+  }
+  R.lock = false; pzRenderFb();
+}
+function pzWhy(R) {
+  const p = R.p, data = R.data, meta = R.meta; if (!data) return "";
+  const m = data.moves[p.ply - 1]; if (!m) return "";
+  let x = { good: [], bad: [] }; try { x = explainMove(m, meta, data.moves[p.ply - 2]); } catch (e) {}
+  const glyph = m.cls === "blunder" ? "??" : m.cls === "mistake" ? "?" : "";
+  const bad = x.bad.filter(t => !t.startsWith("It misses")).slice(0, 1).map(t => esc(sanStart(t, m.san)));
+  const line = ((R.alt && R.alt.line) || R.p.line || []).slice(0, 3);
+  const lineTxt = line.length > 1 ? `<p class="pzline">${esc(ucisToSans(p.fen, line, 3).join(" "))}</p>` : "";
+  const altTxt = R.alt ? `<p>${esc(ucisToSans(p.fen, [R.alt.u], 1)[0])} works just as well. The engine's top choice was ${esc(ucisToSans(p.fen, [p.ans], 1)[0])}${p.kind === "danger" ? "" : ", explained below"}.</p>` : "";
+  if (p.kind === "danger") {
+    return `${lineTxt}${altTxt}<p>Your ${esc(m.san)}${glyph} allowed this.${bad.length ? " " + bad[0] : ""}${m.best ? ` Better was ${esc(m.best)}.` : ""}</p>`;
+  }
+  let good = x.good.filter(r => r.k !== "eval").slice(0, 2).map(r => esc(sanStart(r.t, m.best)));
+  if (!good.length && m.best) good = [`There's no quick tactic: ${esc(m.best)} is simply the move that ${p.win >= 55 ? "keeps your advantage" : "holds the position together"}. With it your winning chances are about ${p.win}%; every other move does clearly worse.`];
+  return `${lineTxt}${altTxt}${good.length ? `<p>${good.join(" ")}</p>` : ""}<p class="note">In the game you played ${esc(m.san)}${glyph}.${bad.length ? " " + bad[0] : ""}</p>`;
+}
+function pzSchedTxt(R) {
+  if (R.extra) return "Extra practice doesn't change your schedule.";
+  const s = R.sched; if (!s) return "";
+  if (s.mastered) return "Mastered. You've solved this one on every review.";
+  return `This one comes back ${whenTxt(s.due)}.`;
+}
+function pzRenderFb() {
+  const top = $("#pzTop"), el = $("#pzFb"), R = S.pz.run; if (!el || !top || !R) return;
+  const last = R.i === R.q.length - 1;
+  const nextBtn = `<button class="btn primary" data-pz="next">${last ? "Finish" : "Next puzzle"}</button>`;
+  const openBtn = `<button class="btn" data-pz="open">See it in the game</button>`;
+  const was = top.dataset.state; top.dataset.state = R.state;
+  if (R.state === "solve") {
+    const pr = pzPrompt(R);
+    top.innerHTML = `<b>${pr.t}</b><span>${pr.s}</span><span class="from">${pr.from}</span>`;
+    el.innerHTML = `<p class="note">Tap a piece, then tap where it should go.${R.p.kind === "danger" ? " You're moving your opponent's pieces here." : ""}</p>
+      <div class="inrow">${R.hinted ? "" : `<button class="btn" data-pz="hint">Hint</button>`}<button class="btn ghost" data-pz="show">Show answer</button></div>`;
+  } else if (R.state === "wrong") {
+    top.innerHTML = `<div class="pzres"><span class="glyph blunder lg">✗</span><b>Not quite</b></div>
+      <span>${R.fb || (R.p.kind === "danger" ? "That's not the strongest reply. Look at captures and checks first." : `${esc(R.wrongSan)} isn't it. Checking why…`)}</span>
+      <div class="inrow"><button class="btn primary" data-pz="retry">Try again</button><button class="btn ghost" data-pz="show">Show answer</button></div>`;
+    el.innerHTML = `<p class="note">The red squares show your move. Try again, or show the answer.</p>`;
+  } else {
+    const solved = R.state === "solved";
+    const head = solved ? (R.result === "right" ? "Solved" : R.result === "hint" ? "Solved with a hint" : "Solved on a later try") : "Here's the answer";
+    top.innerHTML = `<div class="pzres"><span class="glyph ${solved ? "best" : "mistake"} lg">${solved ? "✓" : "!"}</span><b>${head}</b></div>
+      ${R.lock ? `<span class="note">Playing the line…</span>` : `<span class="note">${pzSchedTxt(R)} Why it works is below the board.</span><div class="inrow">${nextBtn}</div>`}`;
+    el.innerHTML = R.lock ? "" : `<div class="whyh">Why</div>${pzWhy(R)}<div class="inrow">${nextBtn}${openBtn}</div>`;
+  }
+  if (was && was !== R.state && R.state !== "solve") { try { window.scrollTo({ top: 0, behavior: "smooth" }); } catch (e) { window.scrollTo(0, 0); } }
+}
+function pzNext() {
+  const R = S.pz.run; if (!R) return;
+  R.done.push({ id: R.p.id, result: R.result });
+  R.i++;
+  if (R.i >= R.q.length) { renderPzDone(); pzUpdateBadges(); return; }
+  pzOpen();
+}
+function renderPzDone() {
+  const el = $("#tabPuzzles"), R = S.pz.run; if (!el || !R) return;
+  const n = R.done.length, right = R.done.filter(d => d.result === "right").length;
+  el.innerHTML = `<div class="pzwrap"><div class="card pzhero">
+    <div class="pzbig"><b class="sm">${R.extra ? "Practice done" : "Done for now"}</b></div>
+    <p>${n} puzzle${n === 1 ? "" : "s"}, ${right} solved on the first try.</p>
+    <p class="note">${R.extra ? "Extra practice doesn't change when puzzles come back." : "The ones you missed come back tomorrow."}</p>
+    <button class="btn primary" data-pz="home">Back to puzzles</button></div></div>`;
+  window.scrollTo(0, 0);
+}
+document.addEventListener("click", e => {
+  const sqEl = e.target.closest("#pzBoard [data-sq]");
+  if (sqEl) { pzTap(sqEl.dataset.sq); return; }
+  const b = e.target.closest("[data-pz]"); if (!b) return;
+  const a = b.dataset.pz, R = S.pz.run;
+  if (a === "go") { setTab("Puzzles"); if (pzReady().length) pzStart(false); return; }
+  if (a === "start") return pzStart(false);
+  if (a === "extra") return pzStart(true);
+  if (a === "quit" || a === "home") { S.pz.run = null; renderPuzzles(); pzUpdateBadges(); window.scrollTo(0, 0); return; }
+  if (!R) return;
+  if (a === "hint") { R.hinted = true; pzDraw(); pzRenderFb(); return; }
+  if (a === "retry") { R.state = "solve"; R.shown = R.fen; R.mark = null; R.last = R.prevLast; R.tok = {}; pzDraw(); pzRenderFb(); return; }
+  if (a === "show") {
+    if (!R.result) { R.result = "wrong"; if (!R.extra) R.sched = pzRecord(R.p, "wrong"); }
+    R.state = "shown"; R.shown = R.fen; R.mark = null; R.last = R.prevLast; pzPlayLine(R, "goodhl"); return;
+  }
+  if (a === "next") return pzNext();
+  if (a === "open") { const p = R.p; openGame(p.gid).then(() => { if (S.cur && S.cur.id === p.gid) setP(p.kind === "danger" ? p.ply : p.ply - 1); }); return; }
+});
+
+
 // ---------- boot ----------
 (async () => {
   setTab("Games");
@@ -1810,6 +2198,7 @@ if ("serviceWorker" in navigator && location.protocol !== "file:") {
   checkForUpdate(false);
   dbReady = true;
   renderLibrary();
+  pzLoad().then(() => { pzUpdateBadges(); pzRefresh(); }).catch(() => {});
   upgradeAllAccuracy().then(n => { if (n) { renderLibrary(); if (S.cur) { renderSummary(); renderPanel(); } } }).catch(() => {});
   ccInit();
   // shared from another app (Android share sheet)
